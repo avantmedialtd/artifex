@@ -4,7 +4,8 @@
  * Order of precedence (first hit wins):
  *   1. Explicit flags (--workspace / --repo)
  *   2. af.json: bitbucket.workspace / bitbucket.repo
- *   3. Parsed from `git remote get-url origin` if it points at bitbucket.org
+ *   3. Parsed from `git remote get-url origin` if it points at Bitbucket Cloud
+ *      (bitbucket.org, ssh.bitbucket.org, or altssh.bitbucket.org)
  *   4. Throws with help text
  */
 
@@ -22,16 +23,20 @@ export interface ResolveTargetOptions {
 }
 
 export const BITBUCKET_REMOTE_PATTERN =
-    /(?:^|@|\/\/)bitbucket\.org[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
+    /(?:^|@|\/\/)(?:(?:alt)?ssh\.)?bitbucket\.org(?::\d+\/|[:/])([^/]+)\/([^/]+?)(?:\.git)?\/?$/i;
 
 /**
- * Parse a git remote URL and return workspace/repo if it points at bitbucket.org.
+ * Parse a git remote URL and return workspace/repo if it points at Bitbucket Cloud
+ * (`bitbucket.org`, `ssh.bitbucket.org`, or `altssh.bitbucket.org`).
  *
  * Accepts:
  *   - https://bitbucket.org/workspace/repo
  *   - https://bitbucket.org/workspace/repo.git
  *   - git@bitbucket.org:workspace/repo.git
+ *   - git@ssh.bitbucket.org:workspace/repo.git
  *   - ssh://git@bitbucket.org/workspace/repo
+ *   - ssh://git@ssh.bitbucket.org/workspace/repo.git
+ *   - ssh://git@altssh.bitbucket.org:443/workspace/repo.git
  */
 export function parseBitbucketRemote(remoteUrl: string): BitbucketTarget | null {
     const match = remoteUrl.match(BITBUCKET_REMOTE_PATTERN);
@@ -90,7 +95,7 @@ export function resolveTarget(opts: ResolveTargetOptions = {}): BitbucketTarget 
         'Could not resolve Bitbucket workspace and repo. Provide one of:\n' +
             '  1. --workspace <ws> --repo <r> flags\n' +
             '  2. bitbucket.workspace and bitbucket.repo in af.json\n' +
-            '  3. A git origin remote pointing at bitbucket.org',
+            '  3. A git origin remote pointing at bitbucket.org or ssh.bitbucket.org',
     );
 }
 
@@ -115,6 +120,6 @@ export function resolveWorkspace(opts: ResolveTargetOptions = {}): string {
         'Could not resolve a Bitbucket workspace. Provide one of:\n' +
             '  1. --workspace <ws> flag\n' +
             '  2. bitbucket.workspace in af.json\n' +
-            '  3. A git origin remote pointing at bitbucket.org',
+            '  3. A git origin remote pointing at bitbucket.org or ssh.bitbucket.org',
     );
 }
