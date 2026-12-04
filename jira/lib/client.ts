@@ -85,6 +85,15 @@ async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
             const errorData = (await response.json()) as JiraError;
             if (errorData.errorMessages?.length) {
                 errorMessage = errorData.errorMessages.join('\n');
+            } else if (errorData.errorMessage) {
+                // The Service Desk API's shape.
+                errorMessage = errorData.errorMessage;
+            } else if (Array.isArray(errorData.errors)) {
+                // The Service Desk API again: a list of { errorMessage }.
+                const messages = errorData.errors
+                    .map(e => e?.errorMessage)
+                    .filter((m): m is string => typeof m === 'string' && m !== '');
+                if (messages.length) errorMessage = messages.join('\n');
             } else if (errorData.errors) {
                 errorMessage = Object.entries(errorData.errors)
                     .map(([k, v]) => `${k}: ${v}`)
@@ -113,6 +122,15 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 // ranking, sprints, and boards.
 async function requestAgile<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     return jiraFetch<T>(`${getSharedBaseUrl()}/rest/agile/1.0${endpoint}`, options);
+}
+
+// Jira Service Management REST (/rest/servicedeskapi): requests and request
+// types. Its callers live in service-desk.ts.
+export async function requestServiceDesk<T>(
+    endpoint: string,
+    options: RequestInit = {},
+): Promise<T> {
+    return jiraFetch<T>(`${getSharedBaseUrl()}/rest/servicedeskapi${endpoint}`, options);
 }
 
 // Issue operations

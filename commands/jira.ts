@@ -121,6 +121,8 @@ interface JiraOptions {
     state?: string;
     out?: string;
     force?: boolean;
+    'service-desk'?: string;
+    'request-type'?: string;
 }
 
 // Options that take no value. Written with `=` (`--json=true`) they are an error.
@@ -159,7 +161,7 @@ function strictRule(
 /**
  * The subcommands that take prose reject unknown options and extra positional
  * arguments, which used to be ignored silently, and so do the attachment
- * commands. `comment` and `worklog` rules are keyed by their action;
+ * commands. `comment`, `worklog` and `request` rules are keyed by their action;
  * `maxPositionals` counts the arguments after the subcommand (`comment edit KEY
  * ID` has 3). `download` takes any number, and checks their forms itself. Other
  * subcommands stay lenient.
@@ -268,6 +270,22 @@ const STRICT_RULES = new Map<string, StrictRule>(
             DESCRIPTION_PROSE,
         ),
         strictRule('attachments', [], 1),
+        strictRule(
+            'request create',
+            [
+                '--service-desk',
+                '--request-type',
+                '--summary',
+                '--description',
+                '--description-file',
+                '--field',
+                '--field-json',
+            ],
+            1,
+            DESCRIPTION_PROSE,
+        ),
+        strictRule('request types', [], 2),
+        strictRule('request fields', [], 3),
         strictRule('download', ['--name', '--out', '--force'], Number.POSITIVE_INFINITY),
     ].map(rule => [rule.command, rule]),
 );
@@ -287,10 +305,10 @@ function findStrictRule(subcommand: string, action: string | undefined): StrictR
     if (subcommand === 'comment') {
         // Anything other than edit or delete is an issue key: list or add.
         if (action === 'edit' || action === 'delete') key = `comment ${action}`;
-    } else if (subcommand === 'worklog') {
+    } else if (subcommand === 'worklog' || subcommand === 'request') {
         // Only the known actions have a rule, so an unknown action still gets
         // the handler's "requires an action" error.
-        key = `worklog ${action}`;
+        key = `${subcommand} ${action}`;
     }
     return STRICT_RULES.get(`af jira ${key}`);
 }
@@ -423,6 +441,11 @@ COMMANDS:
   assign <issue-key>        Assign issue to a user
   projects                  List all projects
   types <project>           List issue types for a project
+  request create            Create a Jira Service Management request with a request type
+  request types <service-desk>
+                            List a service desk's request types
+  request fields <service-desk> <request-type>
+                            List the fields a request type takes
   fields                    List custom fields (discovery for --field flags)
   editmeta <issue-key>      List editable fields for an issue
   move <issue-key>          Move issue to another project/type (async)
@@ -452,8 +475,8 @@ OPTIONS:
   --json                    Output as JSON instead of markdown
 
   Options that take a value also accept --name=value. comment, create, update,
-  transition, worklog, version-create, version-update, attachments and download
-  reject options they do not know and extra arguments.
+  transition, worklog, version-create, version-update, attachments, download
+  and request reject options they do not know and extra arguments.
 
 LIST / SEARCH OPTIONS:
   --limit <n>               Limit results (default: 50)
@@ -483,6 +506,23 @@ CREATE OPTIONS:
                             Name resolves to alias, display name, or customfield_<id>.
   --field-json '<json>'     Merge a JSON object of custom fields into the request
                             (escape hatch for complex field types)
+
+REQUEST CREATE OPTIONS (Jira Service Management):
+  --service-desk <id|key>   Service desk ID, or its project key (required)
+  --request-type <id|name>  Request type ID, or its name, case ignored (required)
+  --summary "<text>"        Summary
+  --description "<text>"    Description (markdown, converted to ADF)
+  --description-file <path|-> Read the description from a file, or from stdin with -
+  --field <name>=<value>    Set a field of the request type (repeatable). Name is the
+                            field ID, an af.json alias, or the name 'request fields'
+                            shows; a value from a fixed list is checked before sending
+  --field-json '<json>'     Merge a JSON object into requestFieldValues
+                            (escape hatch for complex field types)
+
+  In a service desk project, 'af jira create' makes a plain issue without a
+  Customer Request Type. 'request create' goes through the Service Desk API
+  (POST /rest/servicedeskapi/request), so the request gets its type. A service
+  desk is its numeric ID or its project key, in all three request commands.
 
 UPDATE OPTIONS:
   --summary "<text>"        New summary
@@ -627,6 +667,10 @@ EXAMPLES:
   af jira create --project PROJ --type Story --summary "X" --field storyPoints=5 --field severity=High
   af jira create --project PROJ --type Task --summary "Feature" --estimate "4h"
   af jira create --project PROJ --type Bug --summary "Bug" --fix-version "v1.0.0"
+  af jira request types SD
+  af jira request fields SD "Report an incident"
+  af jira request create --service-desk SD --request-type "Report an incident" --summary "VPN down" --field Impact=High --field Urgency=High
+  af jira request create --service-desk 4 --request-type 25 --summary "VPN down" --description-file incident.md
   af jira update PROJ-123 --field storyPoints=8
   af jira update PROJ-123 --field severity=
   af jira update PROJ-123 --summary "Updated title" --priority High
@@ -1730,6 +1774,118 @@ export async function handleJira(args: string[]): Promise<number> {
                     json,
                 );
                 break;
+            }
+
+            case 'request': {
+                // Jira Service Management requests, over /rest/servicedeskapi.
+                const action = subArgs[0];
+                const sd = await import('../jira/lib/service-desk.ts');
+
+                if (action === 'types') {
+                    const serviceDesk = subArgs[1];
+                    if (!serviceDesk) {
+                        error(
+                            'Error: Service desk required. Usage: af jira request types <service-desk>',
+                        );
+                        return 1;
+                    }
+                    const serviceDeskId = await sd.resolveServiceDeskId(serviceDesk);
+                    const types = await sd.listRequestTypes(serviceDeskId);
+                    fmt.output(json ? types : fmt.formatRequestTypes(serviceDesk, types), json);
+                    break;
+                }
+
+                if (action === 'fields') {
+                    const serviceDesk = subArgs[1];
+                    const typeRef = subArgs[2];
+                    if (!serviceDesk || !typeRef) {
+                        error('Error: Service desk and request type required');
+                        console.error(
+                            'Usage: af jira request fields <service-desk> <request-type>',
+                        );
+                        return 1;
+                    }
+                    const serviceDeskId = await sd.resolveServiceDeskId(serviceDesk);
+                    const requestType = await sd.resolveRequestType(serviceDeskId, typeRef);
+                    const fields = await sd.getRequestTypeFields(serviceDeskId, requestType.id);
+                    fmt.output(
+                        json
+                            ? fields
+                            : fmt.formatRequestTypeFields(
+                                  serviceDesk,
+                                  requestType.name ?? requestType.id,
+                                  fields,
+                              ),
+                        json,
+                    );
+                    break;
+                }
+
+                if (action === 'create') {
+                    const serviceDesk = options['service-desk'];
+                    const typeRef = options['request-type'];
+                    if (!serviceDesk || !typeRef) {
+                        error('Error: --service-desk and --request-type are required');
+                        console.error(
+                            'Usage: af jira request create --service-desk <id|project-key> --request-type <id|name> --summary "Title" [--description "text" | --description-file <path|->] [--field name=value]',
+                        );
+                        return 1;
+                    }
+                    // Command-line errors first, then the input, then any request.
+                    const { validateFieldFlags } =
+                        await import('../jira/lib/fields/resolve-flags.ts');
+                    validateFieldFlags({
+                        fieldPairs: options.field,
+                        fieldJson: options['field-json'],
+                    });
+                    const description = readProse(descriptionSource(options));
+
+                    const serviceDeskId = await sd.resolveServiceDeskId(serviceDesk);
+                    const requestType = await sd.resolveRequestType(serviceDeskId, typeRef);
+                    const fields = await sd.getRequestTypeFields(serviceDeskId, requestType.id);
+                    const values = await sd.buildRequestFieldValues(fields, {
+                        summary: options.summary,
+                        description,
+                        fieldPairs: options.field,
+                        fieldJson: options['field-json'],
+                    });
+
+                    let created: Awaited<ReturnType<typeof sd.createRequest>>;
+                    try {
+                        created = await sd.createRequest(serviceDeskId, requestType.id, values);
+                    } catch (err) {
+                        // Jira's 400 does not always say which field is missing. af
+                        // does not check required fields itself: a request type can
+                        // fill one from a hidden preset.
+                        const missing = sd.missingRequiredFields(fields, values);
+                        if (
+                            err instanceof client.JiraApiError &&
+                            err.status === 400 &&
+                            missing.length > 0
+                        ) {
+                            throw new Error(
+                                `${err.message}\nRequired fields of this request type that were not given: ${missing.map(sd.describeField).join(', ')}`,
+                            );
+                        }
+                        throw err;
+                    }
+
+                    if (json) {
+                        fmt.output(created, true);
+                    } else {
+                        const portal = created._links?.web;
+                        fmt.output(
+                            fmt.formatSuccess(
+                                `Created request ${fmt.issueLink(created.issueKey)}`,
+                            ) + (portal ? `\nPortal: ${portal}` : ''),
+                            false,
+                        );
+                    }
+                    break;
+                }
+
+                error('Error: request requires an action: create, types, or fields');
+                return 1;
             }
 
             default:

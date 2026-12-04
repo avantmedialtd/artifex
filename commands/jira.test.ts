@@ -1811,7 +1811,7 @@ describe('handleJira attachments and download', () => {
             );
             expect(text).toContain('Without --out, each run creates a new, empty folder');
             expect(text).toContain(
-                'version-create, version-update, attachments and download\n  reject options they do not know',
+                'version-create, version-update, attachments, download\n  and request reject options they do not know',
             );
             expect(text).toContain('  af jira download 10046 --out - | less');
         });

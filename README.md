@@ -127,6 +127,10 @@ af jira link PROJ-123 --to PROJ-456 --type "Blocks"
 af jira fields --project PROJ --type Story  # Required + allowed values for create
 af jira editmeta PROJ-123                   # Editable fields for an existing issue
 af jira projects                            # List visible projects
+af jira request types SD                    # Jira Service Management: request types of a service desk
+af jira request fields SD "Report an incident"   # Fields and valid values of a request type
+af jira request create --service-desk SD --request-type "Report an incident" \
+    --summary "VPN down" --field Impact=High    # A request with its Customer Request Type
 ```
 
 **Workflow transitions** carry resolution, comment, and screen fields — so an
