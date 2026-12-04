@@ -12,7 +12,7 @@ export interface ResolvedFieldFlags {
     registry: Registry;
 }
 
-function parsePair(pair: string): { name: string; raw: string } {
+export function parsePair(pair: string): { name: string; raw: string } {
     const eq = pair.indexOf('=');
     if (eq === -1) {
         throw new Error(`Invalid --field value "${pair}". Expected name=value.`);
@@ -20,7 +20,7 @@ function parsePair(pair: string): { name: string; raw: string } {
     return { name: pair.slice(0, eq), raw: pair.slice(eq + 1) };
 }
 
-function parseJsonFlag(value: string | undefined): Record<string, unknown> {
+export function parseJsonFlag(value: string | undefined): Record<string, unknown> {
     if (value === undefined) return {};
     let parsed: unknown;
     try {

@@ -18,6 +18,7 @@ import { link } from '../../utils/output.ts';
 import { formatBytes } from '../../utils/format-bytes.ts';
 import type { CustomFieldDef } from './fields/codec-types.ts';
 import { decode } from './fields/decoder.ts';
+import { fieldTypeLabel, type RequestType, type RequestTypeField } from './service-desk.ts';
 
 // Jira URL helpers - supports ATLASSIAN_BASE_URL with JIRA_BASE_URL fallback
 function getBaseUrl(): string {
@@ -688,6 +689,61 @@ export function formatVersion(version: JiraVersion): string {
         lines.push('## Description');
         lines.push('');
         lines.push(version.description);
+    }
+
+    return lines.join('\n');
+}
+
+// `af jira request types <service-desk>`
+export function formatRequestTypes(serviceDesk: string, types: RequestType[]): string {
+    const lines: string[] = [];
+
+    lines.push(`# Request Types for service desk ${serviceDesk} (${types.length})`);
+    lines.push('');
+
+    if (types.length === 0) {
+        lines.push('No request types found.');
+        return lines.join('\n');
+    }
+
+    lines.push(`| ID | Name | Description |`);
+    lines.push(`|----|------|-------------|`);
+    for (const type of types) {
+        const description = (type.description ?? '').slice(0, 80);
+        lines.push(`| ${type.id} | ${tableCell(type.name)} | ${tableCell(description)} |`);
+    }
+    lines.push('');
+    lines.push(`Fields: af jira request fields ${serviceDesk} <request-type-id>`);
+
+    return lines.join('\n');
+}
+
+// `af jira request fields <service-desk> <request-type>`: what `request create`
+// takes. The Name column is the name `--field` accepts.
+export function formatRequestTypeFields(
+    serviceDesk: string,
+    requestType: string,
+    fields: RequestTypeField[],
+): string {
+    const lines: string[] = [];
+
+    lines.push(
+        `# Fields of request type ${requestType} in service desk ${serviceDesk} (${fields.length})`,
+    );
+    lines.push('');
+
+    if (fields.length === 0) {
+        lines.push('No fields found.');
+        return lines.join('\n');
+    }
+
+    lines.push(`| ID | Name | Type | Required | Valid Values |`);
+    lines.push(`|----|------|------|----------|--------------|`);
+    for (const field of fields) {
+        const valid = (field.validValues ?? []).map(v => v.label ?? v.value ?? '').join(', ');
+        lines.push(
+            `| ${field.fieldId} | ${tableCell(field.name)} | ${fieldTypeLabel(field)} | ${field.required ? '✓' : ''} | ${tableCell(valid)} |`,
+        );
     }
 
     return lines.join('\n');

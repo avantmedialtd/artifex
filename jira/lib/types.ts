@@ -316,7 +316,10 @@ export interface JiraCreateCommentRequest {
 
 export interface JiraError {
     errorMessages: string[];
-    errors: Record<string, string>;
+    /** Per-field messages; the Service Desk API can send a list of messages instead. */
+    errors: Record<string, string> | { errorMessage?: string }[];
+    /** The Service Desk API usually reports one message. */
+    errorMessage?: string;
 }
 
 // CLI Types
