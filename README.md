@@ -104,7 +104,7 @@ Optional project-level config lives in an `af.json` at the repo root:
 }
 ```
 
-For Bitbucket, the workspace/repo are resolved from `--workspace`/`--repo` flags first, then `af.json`, then the git `origin` remote if it points at `bitbucket.org`.
+For Bitbucket, the workspace/repo are resolved from `--workspace`/`--repo` flags first, then `af.json`, then the git `origin` remote if it points at `bitbucket.org`, `ssh.bitbucket.org`, or `altssh.bitbucket.org`.
 
 ## Commands
 

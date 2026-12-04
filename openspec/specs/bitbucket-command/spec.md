@@ -76,13 +76,13 @@ The CLI SHALL resolve the target workspace and repository from explicit flags, c
 #### Scenario: Git remote inference
 
 - **GIVEN** no flags or configuration are present
-- **AND** `git remote get-url origin` returns a URL whose hostname is `bitbucket.org` and path is `W/R` (or `W/R.git`)
+- **AND** `git remote get-url origin` returns a URL whose hostname is `bitbucket.org`, `ssh.bitbucket.org`, or `altssh.bitbucket.org` and path is `W/R` (or `W/R.git`)
 - **WHEN** a bitbucket subcommand runs
 - **THEN** workspace `W` and repo `R` are used
 
 #### Scenario: Resolution failure
 
-- **GIVEN** no flags, no configuration, and the git remote does not point at `bitbucket.org`
+- **GIVEN** no flags, no configuration, and the git remote does not point at `bitbucket.org`, `ssh.bitbucket.org`, or `altssh.bitbucket.org`
 - **WHEN** a bitbucket subcommand that requires a workspace/repo runs
 - **THEN** an error is printed naming all three resolution sources
 - **AND** the exit code is 1

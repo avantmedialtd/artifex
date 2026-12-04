@@ -130,6 +130,7 @@
         "INPROGRESS",
         "Bvalues",
         "resends",
-        "recognise"
+        "recognise",
+        "altssh"
     ]
 }
