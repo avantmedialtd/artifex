@@ -62,6 +62,7 @@ import type {
     BitbucketMergeRequest,
     BitbucketPaginated,
     BitbucketPipeline,
+    BitbucketPipelineSchedule,
     BitbucketPipelineState,
     BitbucketPipelineStep,
     BitbucketPipelineVariable,
@@ -80,6 +81,7 @@ import type {
     PullRequestSignals,
     SignalResult,
 } from './types.ts';
+import { buildScheduleBody, type CreateScheduleOptions } from './schedules.ts';
 
 const API_BASE = 'https://api.bitbucket.org/2.0';
 
@@ -650,6 +652,68 @@ export async function getStepLog(
     const pSeg = pipelineUuid.startsWith('{') ? pipelineUuid : `{${pipelineUuid}}`;
     const sSeg = stepUuid.startsWith('{') ? stepUuid : `{${stepUuid}}`;
     return requestText(`${repoUrl(workspace, repo)}/pipelines/${pSeg}/steps/${sSeg}/log`);
+}
+
+// --- Pipeline schedules ---------------------------------------------------
+
+function schedulesUrl(workspace: string, repo: string): string {
+    return `${repoUrl(workspace, repo)}/pipelines_config/schedules`;
+}
+
+/** A schedule uuid as a path segment: brace-wrapped, with the braces percent-encoded. */
+function scheduleSegment(uuid: string): string {
+    return encodeURIComponent(uuid.startsWith('{') ? uuid : `{${uuid}}`);
+}
+
+export async function listSchedules(
+    workspace: string,
+    repo: string,
+): Promise<BitbucketPipelineSchedule[]> {
+    const out: BitbucketPipelineSchedule[] = [];
+    for await (const s of paginate<BitbucketPipelineSchedule>(
+        `${schedulesUrl(workspace, repo)}/`,
+    )) {
+        out.push(s);
+    }
+    return out;
+}
+
+export async function createSchedule(
+    workspace: string,
+    repo: string,
+    opts: CreateScheduleOptions,
+): Promise<BitbucketPipelineSchedule> {
+    return request<BitbucketPipelineSchedule>(`${schedulesUrl(workspace, repo)}/`, {
+        method: 'POST',
+        body: JSON.stringify(buildScheduleBody(opts)),
+    });
+}
+
+/**
+ * Enables or disables a schedule. `enabled` is the only field Bitbucket's PUT
+ * changes: a cron pattern or target sent here is ignored (BCLOUD-23880), so
+ * changing those means deleting the schedule and creating a new one.
+ */
+export async function setScheduleEnabled(
+    workspace: string,
+    repo: string,
+    uuid: string,
+    enabled: boolean,
+): Promise<BitbucketPipelineSchedule> {
+    return request<BitbucketPipelineSchedule>(
+        `${schedulesUrl(workspace, repo)}/${scheduleSegment(uuid)}`,
+        { method: 'PUT', body: JSON.stringify({ enabled }) },
+    );
+}
+
+export async function deleteSchedule(
+    workspace: string,
+    repo: string,
+    uuid: string,
+): Promise<unknown> {
+    return request(`${schedulesUrl(workspace, repo)}/${scheduleSegment(uuid)}`, {
+        method: 'DELETE',
+    });
 }
 
 // --- Members ------------------------------------------------------------

@@ -267,6 +267,9 @@ af bb pr status 42                         # build/commit statuses — "is it gr
 af bb pipeline list --branch main
 af bb pipeline trigger --branch main --custom nightly --var FOO=bar
 af bb pipeline logs <pipeline-uuid> <step-uuid> --follow
+af bb pipeline schedule list
+af bb pipeline schedule create --branch main --custom nightly --cron "0 0 2 * * ? *"   # 02:00 UTC daily
+af bb pipeline schedule disable <schedule-uuid>    af bb pipeline schedule delete <schedule-uuid>
 
 # Read the remote without a clone (all read-only, all support --json)
 af bb whoami                               # Authenticated account + account id

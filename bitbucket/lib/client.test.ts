@@ -31,6 +31,10 @@ import {
     listPullRequestSignals,
     createPullRequest,
     updatePullRequest,
+    listSchedules,
+    createSchedule,
+    setScheduleEnabled,
+    deleteSchedule,
 } from './client.ts';
 
 // resolveComment / reopenComment are thin HTTP wrappers with no body-builder to
@@ -1082,5 +1086,61 @@ describe('listPullRequestSignals', () => {
         for (const call of vi.mocked(bbRequestModule.bbPaginate).mock.calls) {
             expect(call).toHaveLength(1);
         }
+    });
+});
+
+describe('pipeline schedules', () => {
+    const SCHEDULES = `${REPO}/pipelines_config/schedules`;
+    const ENCODED = '%7B3f163714-7dab-438e-80fa-b080fc239476%7D';
+
+    beforeEach(() => {
+        vi.mocked(bbRequestModule.bbRequest)
+            .mockReset()
+            .mockResolvedValue({} as never);
+        vi.mocked(bbRequestModule.bbPaginate)
+            .mockReset()
+            .mockImplementation(() => gen([{ uuid: '{a}' }, { uuid: '{b}' }]) as never);
+    });
+
+    it('listSchedules drains the schedules endpoint', async () => {
+        expect(await listSchedules('ws', 'repo')).toEqual([{ uuid: '{a}' }, { uuid: '{b}' }]);
+        expect(bbRequestModule.bbPaginate).toHaveBeenCalledWith(`${SCHEDULES}/`);
+    });
+
+    it('createSchedule POSTs the schedule body', async () => {
+        await createSchedule('ws', 'repo', {
+            branch: 'main',
+            cron: '0 0 2 * * ? *',
+            selector: { type: 'custom', pattern: 'nightly' },
+        });
+        const [url, init] = vi.mocked(bbRequestModule.bbRequest).mock.calls[0];
+        expect(url).toBe(`${SCHEDULES}/`);
+        expect(init?.method).toBe('POST');
+        expect(JSON.parse(init?.body as string)).toEqual({
+            type: 'pipeline_schedule',
+            enabled: true,
+            cron_pattern: '0 0 2 * * ? *',
+            target: {
+                type: 'pipeline_ref_target',
+                ref_type: 'branch',
+                ref_name: 'main',
+                selector: { type: 'custom', pattern: 'nightly' },
+            },
+        });
+    });
+
+    it('setScheduleEnabled PUTs only enabled, with the braces percent-encoded', async () => {
+        await setScheduleEnabled('ws', 'repo', '3f163714-7dab-438e-80fa-b080fc239476', false);
+        expect(bbRequestModule.bbRequest).toHaveBeenCalledWith(`${SCHEDULES}/${ENCODED}`, {
+            method: 'PUT',
+            body: '{"enabled":false}',
+        });
+    });
+
+    it('deleteSchedule DELETEs a uuid given with its braces', async () => {
+        await deleteSchedule('ws', 'repo', '{3f163714-7dab-438e-80fa-b080fc239476}');
+        expect(bbRequestModule.bbRequest).toHaveBeenCalledWith(`${SCHEDULES}/${ENCODED}`, {
+            method: 'DELETE',
+        });
     });
 });

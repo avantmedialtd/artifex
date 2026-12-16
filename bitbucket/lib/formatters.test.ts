@@ -8,6 +8,7 @@ import {
     formatMembers,
     formatMyPullRequestList,
     formatPipelineList,
+    formatScheduleList,
     formatPullRequest,
     formatPullRequestList,
     formatReviewers,
@@ -489,6 +490,26 @@ describe('formatStepList', () => {
         const out = formatStepList([s]);
         expect(out).toContain('Build');
         expect(out).toContain('IN_PROGRESS');
+    });
+});
+
+describe('formatScheduleList', () => {
+    it('renders the pipeline, the cron pattern and the enabled state', () => {
+        const out = formatScheduleList([
+            {
+                uuid: '{s1}',
+                enabled: false,
+                cron_pattern: '0 0 2 * * ? *',
+                target: { ref_name: 'main', selector: { type: 'custom', pattern: 'nightly' } },
+            },
+            { uuid: '{s2}', target: { ref_name: 'dev', selector: { type: 'default' } } },
+        ]);
+        expect(out).toContain('| {s1} | no | main | custom: nightly | `0 0 2 * * ? *` |');
+        expect(out).toContain('| {s2} | yes | dev | default |');
+    });
+
+    it('says so when there are none', () => {
+        expect(formatScheduleList([])).toBe('_No schedules._');
     });
 });
 
