@@ -23,6 +23,7 @@ import type {
     BitbucketDiffStatEntry,
     BitbucketParticipant,
     BitbucketPipeline,
+    BitbucketPipelineSchedule,
     BitbucketPipelineStep,
     BitbucketPullRequest,
     BitbucketRepository,
@@ -362,6 +363,30 @@ export function formatStepList(steps: BitbucketPipelineStep[]): string {
         lines.push(
             `| ${s.uuid} | ${s.name ?? '—'} | ${pipelineState(s)} ` +
                 `| ${shortDuration(s.duration_in_seconds)} |`,
+        );
+    }
+    return lines.join('\n');
+}
+
+// --- Pipeline schedules ---------------------------------------------------
+
+/** The pipeline a schedule runs, as `custom: nightly`, `branches: main` or `default`. */
+function scheduleSelector(s: BitbucketPipelineSchedule): string {
+    const selector = s.target?.selector;
+    if (!selector?.type) return '—';
+    return selector.pattern ? `${selector.type}: ${selector.pattern}` : selector.type;
+}
+
+export function formatScheduleList(schedules: BitbucketPipelineSchedule[]): string {
+    if (schedules.length === 0) return '_No schedules._';
+    const lines: string[] = [];
+    lines.push('| Schedule | Enabled | Branch | Pipeline | Cron (UTC) | Created |');
+    lines.push('|----------|---------|--------|----------|------------|---------|');
+    for (const s of schedules) {
+        lines.push(
+            `| ${s.uuid} | ${s.enabled === false ? 'no' : 'yes'} | ${s.target?.ref_name ?? '—'} ` +
+                `| ${scheduleSelector(s)} | \`${s.cron_pattern ?? '—'}\` ` +
+                `| ${formatDate(s.created_on)} |`,
         );
     }
     return lines.join('\n');

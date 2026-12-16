@@ -168,6 +168,44 @@ export interface BitbucketPipelineStep {
     pipeline?: { uuid: string };
 }
 
+export type BitbucketPipelineSelectorType =
+    'branches' | 'tags' | 'bookmarks' | 'default' | 'custom';
+
+/** Names a pipeline definition in `bitbucket-pipelines.yml`. */
+export interface BitbucketPipelineSelector {
+    type: BitbucketPipelineSelectorType;
+    pattern?: string;
+}
+
+/** A pipeline schedule, as `…/pipelines_config/schedules` returns it. */
+export interface BitbucketPipelineSchedule {
+    type?: string;
+    uuid: string;
+    enabled?: boolean;
+    /** 7 fields, with seconds and a year; evaluated in UTC. */
+    cron_pattern?: string;
+    target?: {
+        type?: string;
+        ref_type?: string;
+        ref_name?: string;
+        selector?: { type?: string; pattern?: string };
+    };
+    created_on?: string;
+    updated_on?: string;
+}
+
+export interface BitbucketCreateScheduleRequest {
+    type: 'pipeline_schedule';
+    enabled: boolean;
+    cron_pattern: string;
+    target: {
+        type: 'pipeline_ref_target';
+        ref_type: 'branch';
+        ref_name: string;
+        selector: BitbucketPipelineSelector;
+    };
+}
+
 export interface BitbucketWorkspaceMember {
     user: BitbucketUser;
     workspace?: { slug: string };

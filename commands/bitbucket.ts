@@ -63,6 +63,10 @@ interface BitbucketOptions {
     custom?: string;
     var?: string[];
     follow?: boolean;
+    /** `pipeline schedule create`: the 7-field cron pattern (UTC). */
+    cron?: string;
+    /** `pipeline schedule create`: `TYPE[:PATTERN]`, the pipeline to run when it is not custom. */
+    selector?: string;
 
     // Members / repo list
     query?: string;
@@ -143,6 +147,23 @@ function prRule(
     return [command, rule];
 }
 
+/** A strict rule for `pipeline schedule <action>`; `maxPositionals` counts from `schedule`. */
+function scheduleRule(
+    action: string,
+    options: string[],
+    maxPositionals: number,
+): [string, StrictRule] {
+    const command = `pipeline schedule ${action}`;
+    return [
+        command,
+        {
+            command: `af bitbucket ${command}`,
+            options: [...options, ...GLOBAL_OPTIONS],
+            maxPositionals,
+        },
+    ];
+}
+
 const STRICT_RULES = new Map<string, StrictRule>([
     prRule(
         'create',
@@ -186,10 +207,19 @@ const STRICT_RULES = new Map<string, StrictRule>([
     prRule('task add', ['--body', '--body-file', '--on-comment'], 3, BODY_PROSE),
     prRule('task update', ['--body', '--body-file', '--resolved', '--unresolved'], 4, BODY_PROSE),
     prRule('task delete', [], 4),
+    scheduleRule('list', [], 2),
+    scheduleRule('create', ['--branch', '--cron', '--custom', '--selector'], 2),
+    scheduleRule('delete', [], 3),
+    scheduleRule('enable', [], 3),
+    scheduleRule('disable', [], 3),
 ]);
 
 /** The strict rule for `<subcommand> <args…>`, or undefined when the command is lenient. */
 function findStrictRule(subcommand: string, args: string[]): StrictRule | undefined {
+    if (subcommand === 'pipeline') {
+        if (args[0] !== 'schedule') return undefined;
+        return STRICT_RULES.get(['pipeline', ...args.slice(0, 2)].join(' '));
+    }
     if (subcommand !== 'pr') return undefined;
     const nested = args[0] === 'comment' || args[0] === 'task';
     return STRICT_RULES.get(['pr', ...args.slice(0, nested ? 2 : 1)].join(' '));
@@ -335,6 +365,14 @@ PIPELINES:
   pipeline stop <uuid>
   pipeline steps <uuid>
   pipeline logs <pipeline-uuid> <step-uuid> [--follow]
+  pipeline schedule list
+  pipeline schedule create --branch B --cron "<7-field pattern>"
+                           (--custom NAME | --selector TYPE[:PATTERN])
+  pipeline schedule delete <schedule-uuid>
+  pipeline schedule enable <schedule-uuid>         pipeline schedule disable <schedule-uuid>
+    The cron pattern has 7 fields (seconds minutes hours day-of-month month
+    day-of-week year) and runs in UTC: "0 0 2 * * ? *" is 02:00 UTC every day.
+    A schedule's pattern and target cannot be changed: delete it and create a new one.
 
 REPOSITORY & REFS (read-only):
   whoami                                            Show the authenticated account
@@ -386,6 +424,7 @@ EXAMPLES:
   af bb pr task update 42 7 --resolved
   af bb pipeline trigger --branch main --custom nightly --var FOO=bar
   af bb pipeline logs {uuid} {step-uuid} --follow
+  af bb pipeline schedule create --branch main --custom nightly --cron "0 0 2 * * ? *"
   af bb whoami
   af bb repo list --sort -updated_on
   af bb commit list --branch main --limit 5
@@ -1273,8 +1312,63 @@ async function handlePipeline(
             console.log(text);
             return 0;
         }
+        case 'schedule':
+            return await handleSchedule(args.slice(1), options, json, ws, repo, client, fmt);
         default:
             error(`Error: Unknown pipeline subcommand: ${action}`);
+            return 1;
+    }
+}
+
+/**
+ * `pipeline schedule <list|create|delete|enable|disable>`. Bitbucket can change
+ * only a schedule's enabled state, so there is no `update`: a new cron pattern
+ * or target means `delete` and `create`.
+ */
+async function handleSchedule(
+    args: string[],
+    options: BitbucketOptions,
+    json: boolean,
+    ws: string,
+    repo: string,
+    client: ClientModule,
+    fmt: FmtModule,
+): Promise<number> {
+    const action = args[0];
+    switch (action) {
+        case 'list': {
+            const schedules = await client.listSchedules(ws, repo);
+            fmt.output(json ? schedules : fmt.formatScheduleList(schedules), false);
+            return 0;
+        }
+        case 'create': {
+            const { checkCronPattern, parseSelector } =
+                await import('../bitbucket/lib/schedules.ts');
+            const branch = requireArg(options.branch, '--branch');
+            const cron = checkCronPattern(requireArg(options.cron, '--cron'));
+            const selector = parseSelector(options.custom, options.selector);
+            const schedule = await client.createSchedule(ws, repo, { branch, cron, selector });
+            fmt.output(json ? schedule : fmt.formatScheduleList([schedule]), false);
+            return 0;
+        }
+        case 'delete': {
+            const uuid = requireArg(args[1], 'schedule uuid');
+            await client.deleteSchedule(ws, repo, uuid);
+            if (!json) console.log(`Deleted schedule ${uuid}`);
+            return 0;
+        }
+        case 'enable':
+        case 'disable': {
+            const uuid = requireArg(args[1], 'schedule uuid');
+            const schedule = await client.setScheduleEnabled(ws, repo, uuid, action === 'enable');
+            fmt.output(json ? schedule : fmt.formatScheduleList([schedule]), false);
+            return 0;
+        }
+        default:
+            error(
+                `Error: Unknown pipeline schedule subcommand: ${action ?? '(none)'} ` +
+                    '(expected list, create, delete, enable or disable)',
+            );
             return 1;
     }
 }

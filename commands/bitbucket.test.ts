@@ -28,6 +28,10 @@ vi.mock('../bitbucket/lib/client.ts', () => ({
     getCurrentBranch: vi.fn(),
     getRepository: vi.fn(),
     triggerPipeline: vi.fn(),
+    listSchedules: vi.fn(),
+    createSchedule: vi.fn(),
+    setScheduleEnabled: vi.fn(),
+    deleteSchedule: vi.fn(),
 }));
 
 /**
@@ -2238,6 +2242,123 @@ describe('pipeline trigger --var=KEY=VALUE', () => {
             custom: undefined,
             variables: [{ key: 'FOO', value: 'bar' }],
         });
+    });
+});
+
+describe('pipeline schedule', () => {
+    let logSpy: MockInstance<typeof console.log>;
+    let errSpy: MockInstance<typeof console.error>;
+    const TARGET = ['--workspace', 'ws', '--repo', 'repo'];
+    const SCHEDULE = {
+        uuid: '{s1}',
+        enabled: true,
+        cron_pattern: '0 0 2 * * ? *',
+        target: { ref_name: 'main', selector: { type: 'custom', pattern: 'nightly' } },
+    };
+    const stdout = (): string => logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    const stderr = (): string => errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(client.listSchedules).mockResolvedValue([SCHEDULE] as never);
+        vi.mocked(client.createSchedule).mockResolvedValue(SCHEDULE as never);
+        vi.mocked(client.setScheduleEnabled).mockResolvedValue(SCHEDULE as never);
+        vi.mocked(client.deleteSchedule).mockResolvedValue({} as never);
+        logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+    });
+
+    it('lists the schedules as a table', async () => {
+        expect(await handleBitbucket(['pipeline', 'schedule', 'list', ...TARGET])).toBe(0);
+        expect(client.listSchedules).toHaveBeenCalledWith('ws', 'repo');
+        expect(stdout()).toContain('| {s1} | yes | main | custom: nightly |');
+    });
+
+    it('creates a schedule for a custom pipeline', async () => {
+        const code = await handleBitbucket([
+            'pipeline',
+            'schedule',
+            'create',
+            '--branch=main',
+            '--custom',
+            'nightly',
+            '--cron',
+            '0 0 2 * * ? *',
+            ...TARGET,
+        ]);
+        expect(code).toBe(0);
+        expect(client.createSchedule).toHaveBeenCalledWith('ws', 'repo', {
+            branch: 'main',
+            cron: '0 0 2 * * ? *',
+            selector: { type: 'custom', pattern: 'nightly' },
+        });
+    });
+
+    it('rejects a 5-field cron pattern before any request', async () => {
+        const code = await handleBitbucket([
+            'pipeline',
+            'schedule',
+            'create',
+            '--branch',
+            'main',
+            '--custom',
+            'nightly',
+            '--cron',
+            '0 2 * * *',
+            ...TARGET,
+        ]);
+        expect(code).toBe(1);
+        expect(stderr()).toContain('use "0 0 2 * * ? *"');
+        expectNothingSent();
+    });
+
+    it('requires --branch, --cron and the pipeline to run', async () => {
+        const create = ['pipeline', 'schedule', 'create', ...TARGET];
+        expect(await handleBitbucket([...create, '--cron', '0 0 2 * * ? *'])).toBe(1);
+        expect(await handleBitbucket([...create, '--branch', 'main'])).toBe(1);
+        expect(
+            await handleBitbucket([...create, '--branch', 'main', '--cron', '0 0 2 * * ? *']),
+        ).toBe(1);
+        expect(stderr()).toContain('--branch required');
+        expect(stderr()).toContain('--cron required');
+        expect(stderr()).toContain('--custom NAME');
+        expectNothingSent();
+    });
+
+    it('enables, disables and deletes by uuid', async () => {
+        expect(await handleBitbucket(['pipeline', 'schedule', 'disable', '{s1}', ...TARGET])).toBe(
+            0,
+        );
+        expect(client.setScheduleEnabled).toHaveBeenLastCalledWith('ws', 'repo', '{s1}', false);
+        expect(await handleBitbucket(['pipeline', 'schedule', 'enable', '{s1}', ...TARGET])).toBe(
+            0,
+        );
+        expect(client.setScheduleEnabled).toHaveBeenLastCalledWith('ws', 'repo', '{s1}', true);
+        expect(await handleBitbucket(['pipeline', 'schedule', 'delete', '{s1}', ...TARGET])).toBe(
+            0,
+        );
+        expect(client.deleteSchedule).toHaveBeenCalledWith('ws', 'repo', '{s1}');
+        expect(stdout()).toContain('Deleted schedule {s1}');
+    });
+
+    it('rejects an unknown option, an extra positional and an unknown action', async () => {
+        expect(await handleBitbucket(['pipeline', 'schedule', 'list', '--bogus', ...TARGET])).toBe(
+            1,
+        );
+        expect(
+            await handleBitbucket(['pipeline', 'schedule', 'delete', '{s1}', '{s2}', ...TARGET]),
+        ).toBe(1);
+        expect(await handleBitbucket(['pipeline', 'schedule', 'update', '{s1}', ...TARGET])).toBe(
+            1,
+        );
+        expect(stderr()).toContain('Unknown option --bogus');
+        expect(stderr()).toContain('expected list, create, delete, enable or disable');
+        expectNothingSent();
     });
 });
 
