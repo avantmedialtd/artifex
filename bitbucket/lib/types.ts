@@ -206,6 +206,19 @@ export interface BitbucketCreateScheduleRequest {
     };
 }
 
+/** A file in a repository's Downloads, as `…/downloads` lists it. */
+export interface BitbucketDownload {
+    type?: string;
+    /** The file's name, which is also its identity. Untrusted. */
+    name: string;
+    size: number;
+    /** How many times the file has been downloaded. */
+    downloads?: number;
+    created_on?: string;
+    user?: { display_name?: string; nickname?: string };
+    links?: { self?: { href: string } };
+}
+
 export interface BitbucketWorkspaceMember {
     user: BitbucketUser;
     workspace?: { slug: string };

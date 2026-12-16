@@ -32,6 +32,13 @@ vi.mock('../bitbucket/lib/client.ts', () => ({
     createSchedule: vi.fn(),
     setScheduleEnabled: vi.fn(),
     deleteSchedule: vi.fn(),
+    listDownloads: vi.fn(),
+    downloadUrl: vi.fn(
+        (ws: string, repo: string, name: string) =>
+            `https://api.bitbucket.org/2.0/repositories/${ws}/${repo}/downloads/${name}`,
+    ),
+    uploadDownload: vi.fn(),
+    deleteDownload: vi.fn(),
 }));
 
 /**
@@ -46,7 +53,10 @@ function expectNothingSent(): void {
 }
 
 // `pr list --mine` resolves `/user` through `bbRequest` directly, not the client.
-vi.mock('../bitbucket/lib/request.ts', () => ({ bbRequest: vi.fn() }));
+vi.mock('../bitbucket/lib/request.ts', () => ({
+    bbRequest: vi.fn(),
+    getBitbucketAuthHeader: vi.fn(() => 'Basic secret'),
+}));
 
 // Pass through to the real resolver by default; individual tests override it to
 // simulate "no Bitbucket context" or "af.json names a workspace" without
@@ -2358,6 +2368,142 @@ describe('pipeline schedule', () => {
         );
         expect(stderr()).toContain('Unknown option --bogus');
         expect(stderr()).toContain('expected list, create, delete, enable or disable');
+        expectNothingSent();
+    });
+});
+
+describe('downloads', () => {
+    let logSpy: MockInstance<typeof console.log>;
+    let errSpy: MockInstance<typeof console.error>;
+    let dir: string;
+    const TARGET = ['--workspace', 'ws', '--repo', 'repo'];
+    const LISTED = [
+        { name: 'report-41.zip', size: 5 },
+        { name: 'notes.txt', size: 3 },
+    ];
+    const stdout = (): string => logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    const stderr = (): string => errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(client.listDownloads).mockResolvedValue(LISTED as never);
+        vi.mocked(client.uploadDownload).mockResolvedValue(undefined);
+        vi.mocked(client.deleteDownload).mockResolvedValue({} as never);
+        logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        dir = mkdtempSync(join(tmpdir(), 'af-bb-downloads-test-'));
+    });
+
+    afterEach(() => {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+        vi.unstubAllGlobals();
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('lists the downloads as a table, under both spellings', async () => {
+        expect(await handleBitbucket(['downloads', 'list', ...TARGET])).toBe(0);
+        expect(await handleBitbucket(['download', 'list', ...TARGET])).toBe(0);
+        expect(client.listDownloads).toHaveBeenCalledTimes(2);
+        expect(stdout()).toContain('| report-41.zip | 5 B |');
+    });
+
+    it('gets a named download into --out, sending credentials only to Bitbucket', async () => {
+        const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+            url.startsWith('https://api.bitbucket.org/')
+                ? new Response(null, {
+                      status: 302,
+                      headers: { location: 'https://files.example/signed' },
+                  })
+                : new Response('hello', { status: 200 }),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        const out = join(dir, 'out');
+
+        const code = await handleBitbucket([
+            'downloads',
+            'get',
+            'report-41.zip',
+            '--out',
+            out,
+            ...TARGET,
+        ]);
+
+        expect(code).toBe(0);
+        expect(existsSync(join(out, 'report-41.zip'))).toBe(true);
+        expect(existsSync(join(out, 'notes.txt'))).toBe(false);
+        expect(stdout()).toContain(`Downloaded 1 file(s) from ws/repo to ${out}`);
+        const headers = fetchMock.mock.calls.map(call => call[1]?.headers);
+        expect(headers).toEqual([{ Authorization: 'Basic secret' }, {}]);
+    });
+
+    it('stops before any download when a name does not exist', async () => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+        expect(await handleBitbucket(['downloads', 'get', 'nope.zip', ...TARGET])).toBe(1);
+        expect(stderr()).toContain("No download named 'nope.zip'");
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('exits 0 with a notice when the repository has no downloads', async () => {
+        vi.mocked(client.listDownloads).mockResolvedValue([]);
+        expect(await handleBitbucket(['downloads', 'get', '--json', ...TARGET])).toBe(0);
+        expect(stderr()).toContain('ws/repo has no downloads.');
+        expect(stdout()).toContain('"directory": null');
+    });
+
+    it('rejects --force without --out before any request', async () => {
+        expect(await handleBitbucket(['downloads', 'get', '--force', ...TARGET])).toBe(1);
+        expect(stderr()).toContain('--force needs --out <dir>');
+        expectNothingSent();
+    });
+
+    it('uploads a file under --as', async () => {
+        const path = join(dir, 'local.zip');
+        writeFileSync(path, 'zip');
+        const code = await handleBitbucket([
+            'downloads',
+            'upload',
+            path,
+            '--as',
+            'report-42.zip',
+            ...TARGET,
+        ]);
+        expect(code).toBe(0);
+        expect(client.uploadDownload).toHaveBeenCalledWith('ws', 'repo', path, 'report-42.zip');
+        expect(stdout()).toContain('Uploaded report-42.zip (3 B)');
+    });
+
+    it('uploads nothing when one of the files is missing', async () => {
+        const path = join(dir, 'local.zip');
+        writeFileSync(path, 'zip');
+        const missing = join(dir, 'missing.zip');
+        expect(await handleBitbucket(['downloads', 'upload', path, missing, ...TARGET])).toBe(1);
+        expect(stderr()).toContain(`File not found: ${missing}`);
+        expectNothingSent();
+    });
+
+    it('deletes each named download', async () => {
+        expect(await handleBitbucket(['downloads', 'delete', 'a.zip', 'b.zip', ...TARGET])).toBe(0);
+        expect(client.deleteDownload).toHaveBeenCalledWith('ws', 'repo', 'a.zip');
+        expect(client.deleteDownload).toHaveBeenCalledWith('ws', 'repo', 'b.zip');
+        expect(await handleBitbucket(['downloads', 'delete', ...TARGET])).toBe(1);
+        expect(stderr()).toContain('download name required');
+    });
+
+    it('explains HTTP 402 as the Free plan limit', async () => {
+        vi.mocked(client.listDownloads).mockRejectedValue(
+            new AtlassianHttpError('HTTP 402: Payment Required', 402),
+        );
+        expect(await handleBitbucket(['downloads', 'list', ...TARGET])).toBe(1);
+        expect(stderr()).toContain('need a Standard or Premium plan');
+    });
+
+    it('rejects an unknown option and an unknown action', async () => {
+        expect(await handleBitbucket(['downloads', 'list', '--bogus', ...TARGET])).toBe(1);
+        expect(await handleBitbucket(['downloads', 'fetch', ...TARGET])).toBe(1);
+        expect(stderr()).toContain('Unknown option --bogus');
+        expect(stderr()).toContain('expected list, get, upload or delete');
         expectNothingSent();
     });
 });

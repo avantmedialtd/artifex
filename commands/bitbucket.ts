@@ -86,6 +86,15 @@ interface BitbucketOptions {
 
     // PR reviewers
     pending?: boolean;
+
+    // Repository downloads
+    /** `downloads get`: keep the downloads whose name matches this pattern. */
+    name?: string;
+    /** `downloads get`: the directory to write into, or `-` for standard output. */
+    out?: string;
+    force?: boolean;
+    /** `downloads upload`: the name one uploaded file gets. */
+    as?: string;
 }
 
 const BOOLEAN_FLAGS = new Set([
@@ -104,6 +113,7 @@ const BOOLEAN_FLAGS = new Set([
     '--patch',
     '--stat',
     '--pending',
+    '--force',
 ]);
 
 const NUMBER_FLAGS = new Set(['--line', '--reply-to', '--on-comment', '--limit']);
@@ -164,6 +174,26 @@ function scheduleRule(
     ];
 }
 
+/** For the commands that take any number of names or files. */
+const MANY_POSITIONALS = Number.MAX_SAFE_INTEGER;
+
+/** The strict rule for `downloads <action>`, under both spellings of the subcommand. */
+function downloadsRules(
+    action: string,
+    options: string[],
+    maxPositionals: number,
+): [string, StrictRule][] {
+    const rule: StrictRule = {
+        command: `af bitbucket downloads ${action}`,
+        options: [...options, ...GLOBAL_OPTIONS],
+        maxPositionals,
+    };
+    return [
+        [`downloads ${action}`, rule],
+        [`download ${action}`, rule],
+    ];
+}
+
 const STRICT_RULES = new Map<string, StrictRule>([
     prRule(
         'create',
@@ -212,10 +242,17 @@ const STRICT_RULES = new Map<string, StrictRule>([
     scheduleRule('delete', [], 3),
     scheduleRule('enable', [], 3),
     scheduleRule('disable', [], 3),
+    ...downloadsRules('list', [], 1),
+    ...downloadsRules('get', ['--name', '--out', '--force'], MANY_POSITIONALS),
+    ...downloadsRules('upload', ['--as'], MANY_POSITIONALS),
+    ...downloadsRules('delete', [], MANY_POSITIONALS),
 ]);
 
 /** The strict rule for `<subcommand> <args…>`, or undefined when the command is lenient. */
 function findStrictRule(subcommand: string, args: string[]): StrictRule | undefined {
+    if (subcommand === 'downloads' || subcommand === 'download') {
+        return STRICT_RULES.get(`${subcommand} ${args[0]}`);
+    }
     if (subcommand === 'pipeline') {
         if (args[0] !== 'schedule') return undefined;
         return STRICT_RULES.get(['pipeline', ...args.slice(0, 2)].join(' '));
@@ -373,6 +410,15 @@ PIPELINES:
     The cron pattern has 7 fields (seconds minutes hours day-of-month month
     day-of-week year) and runs in UTC: "0 0 2 * * ? *" is 02:00 UTC every day.
     A schedule's pattern and target cannot be changed: delete it and create a new one.
+
+REPOSITORY DOWNLOADS (files attached to the repository, outside git):
+  downloads list
+  downloads get [<name>...] [--name PATTERN] [--out <dir|->] [--force]
+  downloads upload <file>... [--as NAME]           Replaces a download of the same name
+  downloads delete <name>...
+    get without a name fetches every download, into a new folder in the OS temp
+    directory unless --out is given. In --name, * is any run and ? one character.
+    Needs a workspace on a Standard or Premium plan.
 
 REPOSITORY & REFS (read-only):
   whoami                                            Show the authenticated account
@@ -599,6 +645,18 @@ export async function handleBitbucket(args: string[]): Promise<number> {
                 return await handlePr(subArgs, options, json, ensureTarget, ws, repo, client, fmt);
             case 'pipeline':
                 return await handlePipeline(
+                    subArgs,
+                    options,
+                    json,
+                    ensureTarget,
+                    ws,
+                    repo,
+                    client,
+                    fmt,
+                );
+            case 'downloads':
+            case 'download':
+                return await handleDownloads(
                     subArgs,
                     options,
                     json,
@@ -1370,6 +1428,115 @@ async function handleSchedule(
                     '(expected list, create, delete, enable or disable)',
             );
             return 1;
+    }
+}
+
+/**
+ * `downloads <list|get|upload|delete>`: the files attached to a repository,
+ * outside git. Every argument check comes before any request, and `get`
+ * fetches the whole listing before it creates a folder or downloads a file.
+ */
+async function handleDownloads(
+    args: string[],
+    options: BitbucketOptions,
+    json: boolean,
+    ensureTarget: () => boolean,
+    ws: string,
+    repo: string,
+    client: ClientModule,
+    fmt: FmtModule,
+): Promise<number> {
+    const action = args[0];
+    const names = args.slice(1);
+    try {
+        switch (action) {
+            case 'list': {
+                if (!ensureTarget()) return 1;
+                const downloads = await client.listDownloads(ws, repo);
+                fmt.output(json ? downloads : fmt.formatDownloadList(downloads), false);
+                return 0;
+            }
+            case 'get': {
+                const download = await import('../atlassian/lib/download.ts');
+                const { selectDownloads } = await import('../bitbucket/lib/downloads.ts');
+                download.checkDownloadOptions(options);
+                if (!ensureTarget()) return 1;
+
+                const all = await client.listDownloads(ws, repo);
+                if (all.length === 0 && names.length === 0) {
+                    // Everything was asked for, and everything is nothing: not a failure.
+                    console.error(`${ws}/${repo} has no downloads.`);
+                    if (json) fmt.output({ directory: null, files: [] }, true);
+                    return 0;
+                }
+                const selected = selectDownloads(all, names, options.name);
+
+                const { getBitbucketAuthHeader } = await import('../bitbucket/lib/request.ts');
+                const summary = await download.downloadAttachments(
+                    selected.map(d => ({
+                        id: d.name,
+                        name: d.name,
+                        size: d.size,
+                        mimeType: '',
+                        url: client.downloadUrl(ws, repo, d.name),
+                    })),
+                    {
+                        prefix: `af-bitbucket-${repo}-`,
+                        out: options.out,
+                        force: options.force,
+                        authorization: getBitbucketAuthHeader(),
+                        baseOrigin: new URL(client.downloadUrl(ws, repo, '')).origin,
+                    },
+                );
+                const report = fmt.formatDownloadsReport(summary, `${ws}/${repo}`);
+                // With --out -, the bytes were the output; only failures are reported.
+                if (json) {
+                    fmt.output(summary, true);
+                } else {
+                    if (options.out !== '-') fmt.output(report.stdout, false);
+                    for (const line of report.stderr) error(line);
+                }
+                return summary.files.some(file => file.status === 'failed') ? 1 : 0;
+            }
+            case 'upload': {
+                const { planUploads } = await import('../bitbucket/lib/downloads.ts');
+                const { formatBytes } = await import('../utils/format-bytes.ts');
+                const uploads = planUploads(names, options.as);
+                if (!ensureTarget()) return 1;
+                for (const upload of uploads) {
+                    await client.uploadDownload(ws, repo, upload.path, upload.name);
+                    if (!json) console.log(`Uploaded ${upload.name} (${formatBytes(upload.size)})`);
+                }
+                if (json) fmt.output({ files: uploads }, true);
+                return 0;
+            }
+            case 'delete': {
+                if (names.length === 0) throw new Error('download name required');
+                if (!ensureTarget()) return 1;
+                for (const name of names) {
+                    await client.deleteDownload(ws, repo, name);
+                    if (!json) console.log(`Deleted download ${name}`);
+                }
+                return 0;
+            }
+            default:
+                error(
+                    `Error: Unknown downloads subcommand: ${action ?? '(none)'} ` +
+                        '(expected list, get, upload or delete)',
+                );
+                return 1;
+        }
+    } catch (err) {
+        // Bitbucket answers 402 with a plain-text body, which the error parser
+        // reduces to "HTTP 402: Payment Required".
+        if (err instanceof AtlassianHttpError && err.status === 402) {
+            error(
+                'Error: Bitbucket refused with HTTP 402. Repository Downloads are not available ' +
+                    'to a workspace on the Free plan; they need a Standard or Premium plan.',
+            );
+            return 1;
+        }
+        throw err;
     }
 }
 

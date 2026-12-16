@@ -6,6 +6,8 @@
  * by the command handler, not here.
  */
 
+import type { DownloadSummary } from '../../atlassian/lib/download.ts';
+import { formatBytes } from '../../utils/format-bytes.ts';
 import { link } from '../../utils/output.ts';
 import {
     summarizeBuilds,
@@ -23,6 +25,7 @@ import type {
     BitbucketDiffStatEntry,
     BitbucketParticipant,
     BitbucketPipeline,
+    BitbucketDownload,
     BitbucketPipelineSchedule,
     BitbucketPipelineStep,
     BitbucketPullRequest,
@@ -390,6 +393,51 @@ export function formatScheduleList(schedules: BitbucketPipelineSchedule[]): stri
         );
     }
     return lines.join('\n');
+}
+
+// --- Repository downloads -------------------------------------------------
+
+/** A download name for one table cell or line: `|` escaped, control characters as `_`. */
+function downloadName(name: string): string {
+    // eslint-disable-next-line no-control-regex
+    return escapePipe(name.replace(/[\u0000-\u001f\u007f]/g, '_'));
+}
+
+export function formatDownloadList(downloads: BitbucketDownload[]): string {
+    if (downloads.length === 0) return '_No downloads._';
+    const lines: string[] = [];
+    lines.push('| Name | Size | Downloaded | Uploaded | By |');
+    lines.push('|------|------|------------|----------|----|');
+    for (const d of downloads) {
+        lines.push(
+            `| ${downloadName(d.name)} | ${formatBytes(d.size)} | ${d.downloads ?? '—'} ` +
+                `| ${formatDate(d.created_on)} | ${escapePipe(d.user?.display_name ?? '—')} |`,
+        );
+    }
+    return lines.join('\n');
+}
+
+/**
+ * The human report of `downloads get`: a header line, then `<size>  <path>`
+ * per file, the absolute path last. `stderr` holds a line per failed file.
+ */
+export function formatDownloadsReport(
+    summary: DownloadSummary,
+    source: string,
+): { stdout: string; stderr: string[] } {
+    const downloaded = summary.files.filter(file => file.status === 'downloaded').length;
+    const to = summary.directory === null ? '' : ` to ${summary.directory}`;
+    const lines = [`Downloaded ${downloaded} file(s) from ${source}${to}`];
+    const failures: string[] = [];
+    for (const file of summary.files) {
+        if (file.status === 'failed') {
+            failures.push(`Failed to download ${downloadName(file.filename)}: ${file.error}`);
+        } else {
+            const marker = file.status === 'skipped' ? '(already present)  ' : '';
+            lines.push(`${formatBytes(file.size)}  ${marker}${file.path}`);
+        }
+    }
+    return { stdout: lines.join('\n'), stderr: failures };
 }
 
 // --- Members ------------------------------------------------------------

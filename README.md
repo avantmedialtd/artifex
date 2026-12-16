@@ -271,6 +271,12 @@ af bb pipeline schedule list
 af bb pipeline schedule create --branch main --custom nightly --cron "0 0 2 * * ? *"   # 02:00 UTC daily
 af bb pipeline schedule disable <schedule-uuid>    af bb pipeline schedule delete <schedule-uuid>
 
+# Repository downloads (files attached to the repo; needs a Standard or Premium workspace)
+af bb downloads list
+af bb downloads upload playwright-report.zip --as report-$BITBUCKET_BUILD_NUMBER.zip   # in a pipeline step
+af bb downloads get report-1234.zip                 # into a fresh temp folder; --out <dir|-> to choose
+af bb downloads delete report-1234.zip
+
 # Read the remote without a clone (all read-only, all support --json)
 af bb whoami                               # Authenticated account + account id
 af bb repo list --sort -updated_on         af bb repo get

@@ -26,6 +26,8 @@
  */
 
 import {
+    AtlassianHttpError,
+    errorMessageFrom,
     paginate as sharedPaginate,
     request as sharedRequest,
     requestText as sharedRequestText,
@@ -76,6 +78,23 @@ export async function bbRequest<T>(url: string, options: RequestInit = {}): Prom
 
 export async function bbRequestText(url: string, options: RequestInit = {}): Promise<string> {
     return sharedRequestText(url, withBitbucketAuth(options));
+}
+
+/**
+ * POSTs a multipart form with Bitbucket auth. `fetch` writes the
+ * `Content-Type` itself, boundary included, so this does not go through the
+ * JSON request helper. A non-2xx response throws `AtlassianHttpError`.
+ */
+export async function bbUpload(url: string, form: FormData): Promise<void> {
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: getBitbucketAuthHeader() },
+        body: form,
+    });
+    if (!response.ok) {
+        throw new AtlassianHttpError(await errorMessageFrom(response), response.status);
+    }
+    await response.body?.cancel();
 }
 
 export interface BbPaginateOptions {

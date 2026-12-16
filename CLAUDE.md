@@ -507,6 +507,12 @@ af bb pipeline schedule create --branch B --cron "<7-field pattern>"
 af bb pipeline schedule delete <schedule-uuid>
 af bb pipeline schedule enable <schedule-uuid>     af bb pipeline schedule disable <schedule-uuid>
 
+# Repository downloads — files attached to the repository, outside git
+af bb downloads list
+af bb downloads get [<name>...] [--name PATTERN] [--out <dir|->] [--force]
+af bb downloads upload <file>... [--as NAME]
+af bb downloads delete <name>...
+
 # PR review/gate state (read-only)
 af bb pr activity <id> [--limit N]          af bb pr reviewers <id> [--pending]
 af bb pr status <id>                        # build/commit statuses, grouped by commit
@@ -542,7 +548,17 @@ The `pr list` and `pr mine` tables always show **Review** — `✓n` approvals (
 - Bitbucket's PUT changes only `enabled` (a cron pattern sent there is ignored, BCLOUD-23880), so there is no `update`: delete the schedule and create a new one.
 - A schedule UUID is accepted with or without braces and goes out percent-encoded. A schedule just created can take a moment to appear in `list`.
 - A run against `avantmedialtd/sandbox` on 2026-12-16 confirmed all five actions with an API token, and that `custom`, `default` and `branches:<name>` selectors are accepted. Bitbucket does not check that the named pipeline exists in `bitbucket-pipelines.yml`.
+- **Getting a step's output instead.** Have the step upload it to the repository's Downloads (`af bb downloads upload`, or Atlassian's `bitbucket-upload-file` pipe) and fetch it with `af bb downloads get`.
 - **No `pipeline artifacts`.** Bitbucket Cloud has no public API for step artifacts (BCLOUD-19330). The endpoint the web UI uses (`/internal/repositories/…/pipelines/{uuid}/artifacts`) answers an API token with 403 "This API is not accessible by this authentication mechanism" (checked 2026-12-16). Atlassian's workaround is to upload the files to the repository's Downloads from the pipeline.
+
+**Repository downloads.** `af bb downloads list | get | upload | delete` (`download` is an alias) manage the files of `…/repositories/{ws}/{repo}/downloads`. The argument checks live in `bitbucket/lib/downloads.ts`.
+
+- A download is identified by its name. `upload` stores each file under its base name, or under `--as NAME` when one file is given, and **replaces** a download of the same name. Every path is checked to be a regular file before anything is sent, and two files that would get the same name are an error. Files go one request each, as a multipart `files` field read from disk as it is sent (`bbUpload` in `bitbucket/lib/request.ts`).
+- `get` without a name fetches every download; names select exactly, and `--name` narrows by pattern. A name that does not exist, or a pattern that matches nothing, lists the names and exits 1 before any download. `--out`, `--force`, `--json` and the fresh temporary folder (`af-bitbucket-<repo>-…`) work as for `af jira download` (see Jira Attachments), through the same helper. The bytes come from `…/downloads/{name}`, built from the name; Bitbucket redirects to the file's storage URL, which is fetched without credentials.
+- `delete` takes one or more names.
+- All four reject unknown options, and `--json` prints the raw listing, the download summary, or `{ files: [{ path, name, size }] }` for `upload`.
+- **Plan.** A workspace on the Free plan gets HTTP 402 with a plain-text body for every Downloads call; af turns that into a message naming the Standard or Premium plan.
+- A run on 2026-12-16 confirmed `list` and `get` with an API token against a public repository. `upload` and `delete` follow the API spec but could not be run for real, because the sandbox workspace is on the Free plan.
 
 `pr comment list` and `pr task list` accept `--resolved` / `--unresolved` (mutually exclusive) to filter by resolution state; the filter also narrows `--json` output. Comment resolution is a _thread_ property, so the filter keeps or drops whole threads by their root comment's state — the replies of a matching thread are retained. Tasks carry per-task state, so their filter is a flat match.
 

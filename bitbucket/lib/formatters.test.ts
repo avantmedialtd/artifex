@@ -9,6 +9,8 @@ import {
     formatMyPullRequestList,
     formatPipelineList,
     formatScheduleList,
+    formatDownloadList,
+    formatDownloadsReport,
     formatPullRequest,
     formatPullRequestList,
     formatReviewers,
@@ -510,6 +512,55 @@ describe('formatScheduleList', () => {
 
     it('says so when there are none', () => {
         expect(formatScheduleList([])).toBe('_No schedules._');
+    });
+});
+
+describe('formatDownloadList', () => {
+    it('renders name, size, download count and uploader, with the name made safe', () => {
+        const out = formatDownloadList([
+            { name: 'a|b\n.zip', size: 2048, downloads: 3, user: { display_name: 'Ann' } },
+            { name: 'c.txt', size: 5 },
+        ]);
+        expect(out).toContain('| a\\|b_.zip | 2.0 KB | 3 |');
+        expect(out).toContain('| Ann |');
+        expect(out).toContain('| c.txt | 5 B | — |');
+    });
+
+    it('says so when there are none', () => {
+        expect(formatDownloadList([])).toBe('_No downloads._');
+    });
+});
+
+describe('formatDownloadsReport', () => {
+    it('reports written and skipped files on stdout and failures on stderr', () => {
+        const file = { id: 'x', mimeType: '', size: 2048 };
+        const report = formatDownloadsReport(
+            {
+                directory: '/tmp/out',
+                files: [
+                    { ...file, filename: 'a.zip', path: '/tmp/out/a.zip', status: 'downloaded' },
+                    { ...file, filename: 'b.zip', path: '/tmp/out/b.zip', status: 'skipped' },
+                    {
+                        ...file,
+                        filename: 'c.zip',
+                        path: '/tmp/out/c.zip',
+                        status: 'failed',
+                        error: 'expected 2048 bytes, received 10',
+                    },
+                ],
+            },
+            'ws/repo',
+        );
+        expect(report.stdout).toBe(
+            [
+                'Downloaded 1 file(s) from ws/repo to /tmp/out',
+                '2.0 KB  /tmp/out/a.zip',
+                '2.0 KB  (already present)  /tmp/out/b.zip',
+            ].join('\n'),
+        );
+        expect(report.stderr).toEqual([
+            'Failed to download c.zip: expected 2048 bytes, received 10',
+        ]);
     });
 });
 
