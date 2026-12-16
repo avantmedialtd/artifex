@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AtlassianHttpError } from '../../atlassian/lib/request.ts';
 import * as bbRequestModule from './request.ts';
@@ -35,6 +38,10 @@ import {
     createSchedule,
     setScheduleEnabled,
     deleteSchedule,
+    listDownloads,
+    downloadUrl,
+    uploadDownload,
+    deleteDownload,
 } from './client.ts';
 
 // resolveComment / reopenComment are thin HTTP wrappers with no body-builder to
@@ -44,6 +51,7 @@ vi.mock('./request.ts', () => ({
     bbRequest: vi.fn(),
     bbPaginate: vi.fn(),
     bbRequestText: vi.fn(),
+    bbUpload: vi.fn(),
 }));
 
 const RESOLVE_URL =
@@ -1140,6 +1148,56 @@ describe('pipeline schedules', () => {
     it('deleteSchedule DELETEs a uuid given with its braces', async () => {
         await deleteSchedule('ws', 'repo', '{3f163714-7dab-438e-80fa-b080fc239476}');
         expect(bbRequestModule.bbRequest).toHaveBeenCalledWith(`${SCHEDULES}/${ENCODED}`, {
+            method: 'DELETE',
+        });
+    });
+});
+
+describe('repository downloads', () => {
+    const DOWNLOADS = `${REPO}/downloads`;
+
+    beforeEach(() => {
+        vi.mocked(bbRequestModule.bbRequest)
+            .mockReset()
+            .mockResolvedValue({} as never);
+        vi.mocked(bbRequestModule.bbUpload).mockReset().mockResolvedValue(undefined);
+        vi.mocked(bbRequestModule.bbPaginate)
+            .mockReset()
+            .mockImplementation(() => gen([{ name: 'a.zip', size: 1 }]) as never);
+    });
+
+    it('listDownloads drains the downloads endpoint', async () => {
+        expect(await listDownloads('ws', 'repo')).toEqual([{ name: 'a.zip', size: 1 }]);
+        expect(bbRequestModule.bbPaginate).toHaveBeenCalledWith(DOWNLOADS);
+    });
+
+    it('downloadUrl encodes the name as one path segment', () => {
+        expect(downloadUrl('ws', 'repo', 'my report/#1?.zip')).toBe(
+            `${DOWNLOADS}/my%20report%2F%231%3F.zip`,
+        );
+    });
+
+    it('uploadDownload sends the file as a files field under the given name', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'af-bb-upload-test-'));
+        try {
+            const path = join(dir, 'local.zip');
+            writeFileSync(path, 'zip bytes');
+            await uploadDownload('ws', 'repo', path, 'report-42.zip');
+
+            const [url, form] = vi.mocked(bbRequestModule.bbUpload).mock.calls[0];
+            expect(url).toBe(DOWNLOADS);
+            const file = form.get('files') as File;
+            expect(file.name).toBe('report-42.zip');
+            expect(await file.text()).toBe('zip bytes');
+            expect(form.getAll('files')).toHaveLength(1);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('deleteDownload DELETEs the encoded name', async () => {
+        await deleteDownload('ws', 'repo', 'a b.zip');
+        expect(bbRequestModule.bbRequest).toHaveBeenCalledWith(`${DOWNLOADS}/a%20b.zip`, {
             method: 'DELETE',
         });
     });

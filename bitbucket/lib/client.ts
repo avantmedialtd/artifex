@@ -40,10 +40,12 @@
  */
 
 import { execSync } from 'node:child_process';
+import { openAsBlob } from 'node:fs';
 import { AtlassianHttpError } from '../../atlassian/lib/request.ts';
 import { mapWithConcurrency } from '../../utils/concurrency.ts';
 import {
     bbPaginate as paginate,
+    bbUpload,
     bbRequest as request,
     bbRequestText as requestText,
 } from './request.ts';
@@ -61,6 +63,7 @@ import type {
     BitbucketDiffStatEntry,
     BitbucketMergeRequest,
     BitbucketPaginated,
+    BitbucketDownload,
     BitbucketPipeline,
     BitbucketPipelineSchedule,
     BitbucketPipelineState,
@@ -714,6 +717,47 @@ export async function deleteSchedule(
     return request(`${schedulesUrl(workspace, repo)}/${scheduleSegment(uuid)}`, {
         method: 'DELETE',
     });
+}
+
+// --- Repository downloads -------------------------------------------------
+
+export async function listDownloads(workspace: string, repo: string): Promise<BitbucketDownload[]> {
+    const out: BitbucketDownload[] = [];
+    for await (const d of paginate<BitbucketDownload>(`${repoUrl(workspace, repo)}/downloads`)) {
+        out.push(d);
+    }
+    return out;
+}
+
+/**
+ * Where a download's bytes are: built from the name, never taken from the
+ * metadata. Bitbucket answers with a redirect to the file's storage URL.
+ */
+export function downloadUrl(workspace: string, repo: string, name: string): string {
+    return `${repoUrl(workspace, repo)}/downloads/${encodeURIComponent(name)}`;
+}
+
+/**
+ * Uploads the file at `path` as the download `name`, replacing a download of
+ * that name. The file is read from disk as it is sent, not loaded whole.
+ */
+export async function uploadDownload(
+    workspace: string,
+    repo: string,
+    path: string,
+    name: string,
+): Promise<void> {
+    const form = new FormData();
+    form.append('files', await openAsBlob(path), name);
+    await bbUpload(`${repoUrl(workspace, repo)}/downloads`, form);
+}
+
+export async function deleteDownload(
+    workspace: string,
+    repo: string,
+    name: string,
+): Promise<unknown> {
+    return request(downloadUrl(workspace, repo, name), { method: 'DELETE' });
 }
 
 // --- Members ------------------------------------------------------------

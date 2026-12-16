@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { bbPaginate, resetBitbucketAuthCache } from './request.ts';
+import { AtlassianHttpError } from '../../atlassian/lib/request.ts';
+import { bbPaginate, bbUpload, resetBitbucketAuthCache } from './request.ts';
 
 const PAGE_1 = 'https://api.bitbucket.org/2.0/items?page=1';
 const PAGE_2 = 'https://api.bitbucket.org/2.0/items?page=2';
@@ -63,5 +64,52 @@ describe('bbPaginate', () => {
 
         expect(values).toEqual([{ id: 1 }, { id: 2 }]);
         expect(fetchMock.mock.calls.map(c => c[0])).toEqual([PAGE_1, PAGE_2]);
+    });
+});
+
+describe('bbUpload', () => {
+    const originalEnv = process.env;
+    const URL = 'https://api.bitbucket.org/2.0/repositories/ws/repo/downloads';
+
+    beforeEach(() => {
+        process.env = {
+            ...originalEnv,
+            BITBUCKET_USERNAME: 'bb-user',
+            BITBUCKET_API_TOKEN: 'bb-token',
+        };
+        resetBitbucketAuthCache();
+    });
+
+    afterEach(() => {
+        process.env = originalEnv;
+        resetBitbucketAuthCache();
+        vi.unstubAllGlobals();
+    });
+
+    it('POSTs the form with Bitbucket auth and leaves Content-Type to fetch', async () => {
+        const fetchMock = vi.fn(async () => new Response(null, { status: 201 }));
+        vi.stubGlobal('fetch', fetchMock);
+        const form = new FormData();
+        form.append('files', new Blob(['hello']), 'hello.txt');
+
+        await bbUpload(URL, form);
+
+        const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+        expect(url).toBe(URL);
+        expect(init.method).toBe('POST');
+        expect(init.body).toBe(form);
+        expect(init.headers).toEqual({
+            Authorization: `Basic ${Buffer.from('bb-user:bb-token').toString('base64')}`,
+        });
+    });
+
+    it('throws AtlassianHttpError with the status on a refusal', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response('A workspace on a Free plan…', { status: 402 })),
+        );
+        const attempt = bbUpload(URL, new FormData());
+        await expect(attempt).rejects.toBeInstanceOf(AtlassianHttpError);
+        await expect(attempt).rejects.toMatchObject({ status: 402 });
     });
 });
