@@ -397,7 +397,7 @@ export function formatScheduleList(schedules: BitbucketPipelineSchedule[]): stri
 
 // --- Repository downloads -------------------------------------------------
 
-/** A download name for one table cell or line: `|` escaped, control characters as `_`. */
+/** A download name, or other text from the server, for one table cell or line: `|` escaped, control characters as `_`. */
 function downloadName(name: string): string {
     // eslint-disable-next-line no-control-regex
     return escapePipe(name.replace(/[\u0000-\u001f\u007f]/g, '_'));
@@ -411,7 +411,7 @@ export function formatDownloadList(downloads: BitbucketDownload[]): string {
     for (const d of downloads) {
         lines.push(
             `| ${downloadName(d.name)} | ${formatBytes(d.size)} | ${d.downloads ?? '—'} ` +
-                `| ${formatDate(d.created_on)} | ${escapePipe(d.user?.display_name ?? '—')} |`,
+                `| ${formatDate(d.created_on)} | ${downloadName(d.user?.display_name ?? '—')} |`,
         );
     }
     return lines.join('\n');

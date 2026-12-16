@@ -1470,11 +1470,15 @@ async function handleDownloads(
                     return 0;
                 }
                 const selected = selectDownloads(all, names, options.name);
+                // A download has no ID of its own, and its name is untrusted, so
+                // each gets its position in the listing: an ID ends up in a local
+                // filename when two names collide.
+                const position = new Map(all.map((d, index) => [d, String(index + 1)]));
 
                 const { getBitbucketAuthHeader } = await import('../bitbucket/lib/request.ts');
                 const summary = await download.downloadAttachments(
                     selected.map(d => ({
-                        id: d.name,
+                        id: position.get(d) as string,
                         name: d.name,
                         size: d.size,
                         mimeType: '',

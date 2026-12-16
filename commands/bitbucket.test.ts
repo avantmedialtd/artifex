@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
@@ -2435,6 +2435,24 @@ describe('downloads', () => {
         expect(stdout()).toContain(`Downloaded 1 file(s) from ws/repo to ${out}`);
         const headers = fetchMock.mock.calls.map(call => call[1]?.headers);
         expect(headers).toEqual([{ Authorization: 'Basic secret' }, {}]);
+    });
+
+    it('keeps names that collide, and hostile ones, inside --out', async () => {
+        vi.mocked(client.listDownloads).mockResolvedValue([
+            { name: '_.._.._escaped.zip', size: 5 },
+            { name: '/../../escaped.zip', size: 5 },
+        ] as never);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response('hello', { status: 200 })),
+        );
+        const out = join(dir, 'nested', 'out');
+
+        expect(await handleBitbucket(['downloads', 'get', '--out', out, ...TARGET])).toBe(0);
+
+        expect(readdirSync(out).sort()).toEqual(['_.._.._escaped-2.zip', '_.._.._escaped.zip']);
+        expect(existsSync(join(dir, 'escaped.zip'))).toBe(false);
+        expect(readdirSync(dir)).toEqual(['nested']);
     });
 
     it('stops before any download when a name does not exist', async () => {

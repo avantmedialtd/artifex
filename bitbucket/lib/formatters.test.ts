@@ -526,6 +526,14 @@ describe('formatDownloadList', () => {
         expect(out).toContain('| c.txt | 5 B | — |');
     });
 
+    it('strips control characters from the uploader name', () => {
+        const out = formatDownloadList([
+            { name: 'a.zip', size: 1, user: { display_name: 'Eve\u001b[2J|x' } },
+        ]);
+        expect(out).not.toContain('\u001b');
+        expect(out).toContain('| Eve_[2J\\|x |');
+    });
+
     it('says so when there are none', () => {
         expect(formatDownloadList([])).toBe('_No downloads._');
     });
