@@ -269,7 +269,7 @@ export function sanitizeFilename(name: string, id: string): string {
     for (const char of name.normalize('NFC')) {
         safe += isUnsafeCharacter(char) ? '_' : char;
     }
-    if (safe === '' || safe === '.' || safe === '..') return `attachment-${id}`;
+    if (safe === '' || safe === '.' || safe === '..') return `attachment-${safeId(id)}`;
     return fitName(safe, '');
 }
 
@@ -290,9 +290,10 @@ export function assignLocalNames(
     const taken = new Set<string>();
     for (const item of [...items].sort((a, b) => compareIds(a.id, b.id))) {
         const base = sanitizeFilename(item.name, item.id);
+        const id = safeId(item.id);
         let name = base;
         for (let attempt = 1; taken.has(collisionKey(name)); attempt++) {
-            name = fitName(base, attempt === 1 ? `-${item.id}` : `-${item.id}-${attempt}`);
+            name = fitName(base, attempt === 1 ? `-${id}` : `-${id}-${attempt}`);
         }
         taken.add(collisionKey(name));
         names.set(item.id, name);
@@ -316,6 +317,17 @@ export function compileNamePattern(pattern: string): (name: string) => boolean {
     // `s`: a wildcard also matches a line break; `u`: `?` is one code point.
     const regex = new RegExp(`^(?:${source})$`, 'isu');
     return name => regex.test(name.normalize('NFC'));
+}
+
+/**
+ * An ID as it goes into a local filename. Jira and Confluence IDs are digits,
+ * but an ID is still data from the server: a path separator or control
+ * character in one becomes `_`, so no ID can add a path component.
+ */
+function safeId(id: string): string {
+    let safe = '';
+    for (const char of id) safe += isUnsafeCharacter(char) ? '_' : char;
+    return safe;
 }
 
 /** A path separator or a control character. */

@@ -115,6 +115,20 @@ describe('assignLocalNames', () => {
         return Object.fromEntries(assignLocalNames(items));
     }
 
+    it('never lets an ID add a path component to a name', () => {
+        const hostile = '/../../../tmp/x';
+        const assigned = names([
+            { id: 'a', name: 'report.zip' },
+            { id: hostile, name: 'Report.zip' },
+            { id: `${hostile}2`, name: '..' },
+        ]);
+        for (const name of Object.values(assigned)) {
+            expect(name).not.toMatch(/[/\\]/);
+        }
+        expect(assigned[hostile]).toBe('Report-_.._.._.._tmp_x.zip');
+        expect(assigned[`${hostile}2`]).toBe('attachment-_.._.._.._tmp_x2');
+    });
+
     it('gives names that differ only in case the ID of the later attachment', () => {
         const expected = { '10046': 'Shot.png', '10047': 'shot-10047.png' };
         expect(
