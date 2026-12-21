@@ -6,6 +6,7 @@ import {
     getAttachment,
     mediaNamesOf,
     parseAdfBody,
+    search,
     updatePage,
 } from './client.ts';
 import type { ConfluenceAttachment } from './types.ts';
@@ -55,6 +56,16 @@ describe('confluence client', () => {
     function requestedUrls(): string[] {
         return fetchMock.mock.calls.map((call: unknown[]) => String(call[0]));
     }
+
+    describe('search', () => {
+        it('queries /wiki/rest/api/search with the encoded CQL and the limit', async () => {
+            fetchMock.mockResolvedValue(mockJsonResponse({ results: [], totalSize: 0 }));
+            await search('text ~ "a b" AND type = page', 7);
+            expect(requestedUrls()).toEqual([
+                `${BASE_URL}/wiki/rest/api/search?cql=${encodeURIComponent('text ~ "a b" AND type = page')}&limit=7`,
+            ]);
+        });
+    });
 
     describe('getAllAttachments', () => {
         it('follows each next link until a response has none', async () => {

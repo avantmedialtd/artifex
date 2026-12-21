@@ -633,7 +633,7 @@ The `af confluence` command manages Confluence pages. It mirrors the `af jira` p
 ```bash
 af confluence get <page-id>              # Get page content
 af confluence list <space-key>           # List pages in a space
-af confluence search "<cql>"             # Search with CQL
+af confluence search "<cql or words>"    # Search with CQL, or plain words
 af confluence create --space KEY --title "Title" --body "Content"
 af confluence create --space KEY --title "Title" --body-file ./doc.md
 af confluence update <page-id> --body-file ./updated.md
@@ -649,6 +649,8 @@ af confluence spaces                     # List all spaces
 ```
 
 The Confluence client uses the v2 API (`/wiki/api/v2/`) for most operations and falls back to v1 (`/wiki/rest/api/`) for search (CQL), label management, and attachment uploads. Page content is stored as ADF (Atlassian Document Format), with automatic markdown conversion.
+
+`af confluence search` uses `GET /wiki/rest/api/search`. A query with no CQL clause (a field name followed by an operator or `in (`) is sent as `text ~ "<words>"`, with quotes and backslashes escaped (`toCql` in `confluence/lib/cql.ts`); several positionals are joined with a space. Results without `content` (spaces, users) render from the result's own title, type and url.
 
 `--body-file` takes a path, or `-` to read stdin, on `create`, `update` and `comment` (`af confluence comment <page-id> --body-file - <<'AF_BODY'`). `--body` with `--body-file` is an error. `create`, `update`, `comment` and `download` reject unknown options and extra positionals; every subcommand accepts `--name=value`.
 

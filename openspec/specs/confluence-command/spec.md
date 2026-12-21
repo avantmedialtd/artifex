@@ -44,6 +44,20 @@ The CLI SHALL support core page operations via subcommands.
 - **WHEN** the user runs `af confluence search "title = 'My Page'"`
 - **THEN** matching pages are displayed
 
+#### Scenario: Search with plain words
+
+- **GIVEN** valid Atlassian credentials in environment
+- **WHEN** the user runs `af confluence search Acme root CA`
+- **THEN** the query is sent as `text ~ "Acme root CA"`
+- **AND** matching pages are displayed
+
+#### Scenario: Search results without page content
+
+- **GIVEN** valid Atlassian credentials in environment
+- **WHEN** a search returns results that are not pages, such as spaces or users
+- **THEN** each is listed with its own title, type and link
+- **AND** the command does not fail
+
 #### Scenario: Create page with inline body
 
 - **GIVEN** valid Atlassian credentials in environment
