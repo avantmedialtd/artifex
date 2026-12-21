@@ -1901,6 +1901,10 @@ export async function handleJira(args: string[]): Promise<number> {
             error(`Error: ${message}`);
         }
         return 1;
+    } finally {
+        // The command is over. A request that ran next to the one that failed it (get reads
+        // the issue and its remote links together) must not keep af alive through its retries.
+        client.cancelPendingRetries();
     }
 
     return 0;

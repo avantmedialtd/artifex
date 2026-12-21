@@ -3,6 +3,7 @@ import {
     createIssue,
     updateIssue,
     getIssueDescription,
+    cancelPendingRetries,
     getComment,
     getFields,
     getCreateMeta,
@@ -1011,6 +1012,46 @@ describe('jira client', () => {
             expect(fetchMock).toHaveBeenCalledTimes(1);
         });
 
+        it('does not retry a 503 on a GET when Jira rejected the credentials', async () => {
+            fetchMock.mockImplementation(async () =>
+                failure(503, { 'X-Seraph-LoginReason': 'AUTHENTICATED_FAILED' }),
+            );
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe(
+                'HTTP 503: Service Unavailable\n' +
+                    'Jira did not accept the credentials (X-Seraph-LoginReason: AUTHENTICATED_FAILED), ' +
+                    'so the request ran anonymously.',
+            );
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(errSpy).not.toHaveBeenCalled();
+        });
+
+        it('does not retry a 429 when Jira rejected the credentials', async () => {
+            fetchMock.mockImplementation(async () =>
+                failure(429, {
+                    'Retry-After': '60',
+                    'X-Seraph-LoginReason': 'AUTHENTICATED_FAILED',
+                }),
+            );
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.status).toBe(429);
+            expect(err.message).toContain('Jira did not accept the credentials');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('still retries a 503 whose login reason is OK', async () => {
+            fetchMock
+                .mockResolvedValueOnce(failure(503, { 'X-Seraph-LoginReason': 'OK' }))
+                .mockResolvedValueOnce(new Response(JSON.stringify({ fields: {} })));
+            const pending = getIssueDescription('X-1');
+            await vi.runAllTimersAsync();
+            await pending;
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
         it('adds no credentials line when the login reason is OK', async () => {
             fetchMock.mockResolvedValueOnce(failure(404, { 'X-Seraph-LoginReason': 'OK' }));
             const err = await caught(getIssueDescription('X-1'));
@@ -1116,6 +1157,55 @@ describe('jira client', () => {
 
             expect(err.status).toBe(500);
             expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('cancelPendingRetries ends a wait at once and fails with the response in hand', async () => {
+            fetchMock.mockImplementation(async () =>
+                failure(429, { 'Retry-After': '60' }, { errorMessages: ['Rate limited.'] }),
+            );
+            const settled = getIssueDescription('X-1').then(
+                () => new Error('did not reject'),
+                (e: Error) => e,
+            );
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+
+            cancelPendingRetries();
+            // No timer is advanced: the wait itself was ended, and none is left behind.
+            const err = await settled;
+
+            expect(err.message).toBe('HTTP 429: Rate limited.');
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.runAllTimersAsync();
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not resend a request that was in flight when retries were cancelled', async () => {
+            let answer: (response: Response) => void = () => {};
+            fetchMock.mockImplementationOnce(
+                () => new Promise<Response>(resolve => (answer = resolve)),
+            );
+            const settled = caught(getIssueDescription('X-1'));
+
+            cancelPendingRetries();
+            answer(failure(503));
+            const err = await settled;
+
+            expect(err.message).toBe('HTTP 503: Service Unavailable');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(errSpy).not.toHaveBeenCalled();
+        });
+
+        it('retries a request that starts after an earlier cancel', async () => {
+            cancelPendingRetries();
+            fetchMock
+                .mockResolvedValueOnce(failure(503))
+                .mockResolvedValueOnce(new Response(JSON.stringify({ fields: {} })));
+            const pending = getIssueDescription('X-1');
+            await vi.runAllTimersAsync();
+            await pending;
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
         });
 
         it('gives up after three retries and throws the last error', async () => {
