@@ -133,6 +133,7 @@ The `utils/output.ts` module provides consistent terminal output:
 - **Color functions**: `success()`, `error()`, `info()`, `warn()`
 - **Formatting functions**: `header()`, `section()`, `listItem()`
 - **Uses chalk** - Color library from Ink's dependencies
+- **`link(text, url)`** - OSC 8 terminal hyperlink; control characters in the URL are percent-encoded, so a URL from a server cannot end the sequence early
 - **Graceful degradation** - Works in terminals without color support
 
 ### Ink UI Framework Integration
@@ -650,9 +651,9 @@ af confluence spaces                     # List all spaces
 
 The Confluence client uses the v2 API (`/wiki/api/v2/`) for most operations and falls back to v1 (`/wiki/rest/api/`) for search (CQL), label management, and attachment uploads. Page content is stored as ADF (Atlassian Document Format), with automatic markdown conversion.
 
-`af confluence search` uses `GET /wiki/rest/api/search`. A query with no CQL clause (a field name followed by an operator or `in (`) is sent as `text ~ "<words>"`, with quotes and backslashes escaped (`toCql` in `confluence/lib/cql.ts`); several positionals are joined with a space. Results without `content` (spaces, users) render from the result's own title, type and url.
+`af confluence search` uses `GET /wiki/rest/api/search`. A query is CQL only when it starts with a known CQL field (`title`, `text`, `type`, `space`, `label`, …; optionally after `(` or `NOT`) followed by an operator or `in (`. Anything else is sent as `text ~ "<words>"`, with quotes and backslashes escaped (`toCql` in `confluence/lib/cql.ts`), so `NODE_ENV=production` and `how to sign in (SSO)` are words. `--cql` sends the query as written (for a field af does not know) and `--text` searches it as words. Several positionals are joined with a space. `search` rejects unknown options, and everything after a bare `--` is a search word (`af confluence search -- curl --insecure`). Results without `content` (spaces, users) render from the result's own title, type and url.
 
-`--body-file` takes a path, or `-` to read stdin, on `create`, `update` and `comment` (`af confluence comment <page-id> --body-file - <<'AF_BODY'`). `--body` with `--body-file` is an error. `create`, `update`, `comment` and `download` reject unknown options and extra positionals; every subcommand accepts `--name=value`.
+`--body-file` takes a path, or `-` to read stdin, on `create`, `update` and `comment` (`af confluence comment <page-id> --body-file - <<'AF_BODY'`). `--body` with `--body-file` is an error. `create`, `update`, `comment` and `download` reject unknown options and extra positionals (`search` rejects unknown options); every subcommand accepts `--name=value`.
 
 **Embedded images.** `af confluence get` and `comments` show embedded media as `media:` references (see `adf-media.ts` under Atlassian Configuration).
 

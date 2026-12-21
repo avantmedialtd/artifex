@@ -29,6 +29,8 @@ interface ConfluenceOptions {
     name?: string;
     out?: string;
     force?: boolean;
+    cql?: boolean;
+    text?: boolean;
 }
 
 // Global options, accepted by every subcommand. `--limit` is not one: only the
@@ -36,7 +38,7 @@ interface ConfluenceOptions {
 const GLOBAL_OPTIONS = ['--json'];
 
 // Options that take no value. Written with `=` (`--json=true`) they are an error.
-const BOOLEAN_OPTIONS = new Set(['--json', '--force']);
+const BOOLEAN_OPTIONS = new Set(['--json', '--force', '--cql', '--text']);
 
 // Every strict subcommand that takes prose takes it from `--body` or `--body-file`.
 const BODY_PROSE = { inline: '--body', file: '--body-file' };
@@ -52,7 +54,8 @@ const DOWNLOAD_FORMS: DownloadForms = {
 // The subcommands that take prose reject unknown options and extra positional
 // arguments, so a mistyped flag or an unquoted body fails instead of being
 // ignored; so does `download`, which takes any number of positional arguments
-// and checks their forms itself. Other subcommands keep the lenient parsing.
+// and checks their forms itself, and `search`, whose positionals are the words
+// of the query. Other subcommands keep the lenient parsing.
 // `maxPositionals` counts the arguments after the subcommand.
 const STRICT_RULES = new Map<string, StrictRule>([
     [
@@ -107,6 +110,14 @@ const STRICT_RULES = new Map<string, StrictRule>([
             maxPositionals: Number.POSITIVE_INFINITY,
         },
     ],
+    [
+        'search',
+        {
+            command: 'af confluence search',
+            options: ['--limit', '--cql', '--text', ...GLOBAL_OPTIONS],
+            maxPositionals: Number.POSITIVE_INFINITY,
+        },
+    ],
 ]);
 
 /**
@@ -119,6 +130,8 @@ const STRICT_RULES = new Map<string, StrictRule>([
  * message has no `Error: ` prefix.
  * An option such a subcommand does not take is reported as unknown even when
  * it is the last argument and has no value.
+ * Everything after a bare `--` is a positional argument, so a search word may
+ * start with `--`.
  */
 export function parseArgs(argv: string[]): {
     subcommand: string;
@@ -136,6 +149,10 @@ export function parseArgs(argv: string[]): {
 
     let i = 0;
     while (i < argv.length) {
+        if (argv[i] === '--') {
+            args.push(...argv.slice(i + 1));
+            break;
+        }
         const token = splitOptionToken(argv[i]);
 
         if (!token) {
@@ -232,6 +249,14 @@ OPTIONS:
 LIST OPTIONS (list, search, tree, comments, labels, attachments, spaces):
   --limit <n>                Limit results (default: 50)
 
+SEARCH OPTIONS:
+  --cql                      Send the query as CQL, exactly as written
+  --text                     Search the query as plain words
+  --                         Everything after it is a search word (for words starting with --)
+
+  Without --cql or --text, a query that starts with a CQL field and an operator
+  (title ~ "x", type = page, label in (a, b)) is CQL; anything else is plain words.
+
 CREATE OPTIONS:
   --space <key>              Space key (required)
   --title "<text>"           Page title (required)
@@ -300,6 +325,7 @@ EXAMPLES:
   af confluence list MYSPACE --limit 20
   af confluence search "title = 'Meeting Notes'"
   af confluence search Acme root CA
+  af confluence search -- curl --insecure option
   af confluence create --space MYSPACE --title "New Page" --body "Hello world"
   af confluence create --space MYSPACE --title "From File" --body-file ./doc.md
   af confluence update 12345 --title "Updated Title"
@@ -398,7 +424,12 @@ export async function handleConfluence(args: string[]): Promise<number> {
                     );
                     return 1;
                 }
-                const result = await client.search(toCql(query), options.limit ?? 50);
+                if (options.cql && options.text) {
+                    error('Error: --cql and --text cannot be combined');
+                    return 1;
+                }
+                const mode = options.cql ? 'cql' : options.text ? 'text' : 'auto';
+                const result = await client.search(toCql(query, mode), options.limit ?? 50);
                 fmt.output(json ? result : fmt.formatSearchResults(result), json);
                 break;
             }

@@ -216,6 +216,7 @@ af confluence get 12345                    # Page content
 af confluence list MYSPACE --limit 20      # Pages in a space
 af confluence search "title ~ 'Runbook'"   # CQL search
 af confluence search Acme root CA          # Plain words, searched as text
+af confluence search -- curl --insecure     # After --, words may start with --
 af confluence create --space MYSPACE --title "New Page" --body-file ./doc.md
 af confluence update 12345 --body-file ./updated.md
 af confluence tree 12345                   # Page hierarchy

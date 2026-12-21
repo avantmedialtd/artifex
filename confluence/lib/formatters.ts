@@ -327,7 +327,7 @@ export function formatSearchResults(result: ConfluenceSearchResult): string {
         const baseUrl = getBaseUrl();
         let linkedTitle = title;
         if (c) {
-            linkedTitle = pageLink(c.id, title, c._links?.webui);
+            linkedTitle = pageLink(cell(c.id), title, c._links?.webui);
         } else if (item.url && baseUrl) {
             linkedTitle = link(title, `${baseUrl}/wiki${item.url}`);
         }

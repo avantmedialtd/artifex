@@ -173,6 +173,11 @@ describe('output utilities', () => {
             );
         });
 
+        it('should percent-encode control characters in the URL', () => {
+            const result = link('Page', 'https://example.com/a\x07\x1b[2J\u009c');
+            expect(result).toBe('\x1b]8;;https://example.com/a%07%1B[2J%C2%9C\x07Page\x1b]8;;\x07');
+        });
+
         it('should return a string that can be concatenated', () => {
             const linkedText = link('PROJ-123', 'https://example.com');
             const fullMessage = `Created issue ${linkedText}`;

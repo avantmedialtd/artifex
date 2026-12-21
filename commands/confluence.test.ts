@@ -832,6 +832,36 @@ describe('af confluence search', () => {
         expect(client.search).toHaveBeenCalledWith(cql, 50);
     });
 
+    it('searches words that only look like CQL as text', async () => {
+        expect(await handleConfluence(['search', 'how to sign in (SSO)'])).toBe(0);
+        expect(client.search).toHaveBeenCalledWith('text ~ "how to sign in (SSO)"', 50);
+    });
+
+    it('rejects a word that starts with -- instead of dropping it', async () => {
+        expect(await handleConfluence(['search', 'curl', '--insecure', 'option'])).toBe(1);
+        expect(stderr()).toContain("Unknown option --insecure for 'af confluence search'");
+        expect(client.search).not.toHaveBeenCalled();
+    });
+
+    it('takes everything after -- as search words', async () => {
+        const args = ['search', '--limit', '5', '--', 'curl', '--insecure', '--json'];
+        expect(await handleConfluence(args)).toBe(0);
+        expect(client.search).toHaveBeenCalledWith('text ~ "curl --insecure --json"', 5);
+    });
+
+    it('sends the query as CQL with --cql and as words with --text', async () => {
+        expect(await handleConfluence(['search', 'myAppField = 5', '--cql'])).toBe(0);
+        expect(client.search).toHaveBeenLastCalledWith('myAppField = 5', 50);
+        expect(await handleConfluence(['search', 'type = module', '--text'])).toBe(0);
+        expect(client.search).toHaveBeenLastCalledWith('text ~ "type = module"', 50);
+    });
+
+    it('refuses --cql with --text', async () => {
+        expect(await handleConfluence(['search', 'x', '--cql', '--text'])).toBe(1);
+        expect(stderr()).toContain('--cql and --text cannot be combined');
+        expect(client.search).not.toHaveBeenCalled();
+    });
+
     it('fails on an empty query', async () => {
         expect(await handleConfluence(['search'])).toBe(1);
         expect(await handleConfluence(['search', '  '])).toBe(1);

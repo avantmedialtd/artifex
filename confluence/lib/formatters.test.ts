@@ -102,6 +102,33 @@ describe('formatSearchResults', () => {
         expect(row).toBe('| - | space | Team | - |');
     });
 
+    it('keeps control characters in a url out of the hyperlink sequence', () => {
+        const [space, page] = rows({
+            results: [
+                { title: 'Dev', entityType: 'space', url: '/spaces/X\u0007\u001b[2J' },
+                {
+                    content: {
+                        id: '1',
+                        type: 'page',
+                        title: 'P',
+                        _links: { webui: '/pages/1\u0007\u001b[2J' },
+                    },
+                },
+            ],
+        });
+        expect(space).toContain('\x1b]8;;https://test.atlassian.net/wiki/spaces/X%07%1B[2J\x07');
+        expect(page).toContain('\x1b]8;;https://test.atlassian.net/wiki/pages/1%07%1B[2J\x07');
+    });
+
+    it('cleans the id shown beside the title when there is no base URL', () => {
+        delete process.env.ATLASSIAN_BASE_URL;
+        delete process.env.JIRA_BASE_URL;
+        const [row] = rows({
+            results: [{ content: { id: '1\u001b[2J|', type: 'page', title: 'P' } }],
+        });
+        expect(row).toBe('| 1_[2J\\| | page | P (1_[2J\\|) | - |');
+    });
+
     it('counts the results when totalSize is missing', () => {
         const out = formatSearchResults({ results: [{ title: 'A' }, { title: 'B' }] });
         expect(out).toContain('Found 2 result(s)');
