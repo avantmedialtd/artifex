@@ -1314,3 +1314,51 @@ The Jira reference (`af jira --help`, `af help jira`) SHALL document the `reques
 - **WHEN** the user runs `af jira --help`
 - **THEN** the output documents `request create`, `request types` and `request fields`
 - **AND** it documents `--service-desk` and `--request-type`
+
+### Requirement: Jira HTTP errors and transient failures
+
+Every error that `af jira` raises for a non-2xx Jira response SHALL start its message with `HTTP <status>`, followed by `: ` and Jira's message when there is one. When the response carries an `X-Seraph-LoginReason` header other than `OK`, the message SHALL add a line saying that Jira did not accept the credentials and the request ran anonymously, and the request SHALL NOT be retried. A response with status 429 SHALL be retried for any method, and a response with a 5xx status SHALL be retried for GET, HEAD and PUT only, at most 3 times. The wait SHALL be the `Retry-After` value, capped at 60 seconds, or else 1, 2 and 4 seconds. Each retry SHALL be announced on stderr. After the last retry the error for the last response SHALL be raised.
+
+#### Scenario: The status is part of the message
+
+- **GIVEN** Jira answers 404 with the message "Issue does not exist or you do not have permission to see it."
+- **WHEN** the user runs `af jira get PROJ-1`
+- **THEN** the error reads `HTTP 404: Issue does not exist or you do not have permission to see it.`
+- **AND** the request is sent once
+
+#### Scenario: Rejected credentials are named
+
+- **GIVEN** Jira answers 404 with the header `X-Seraph-LoginReason: AUTHENTICATED_FAILED`
+- **WHEN** the user runs `af jira get PROJ-1`
+- **THEN** the error has a line `Jira did not accept the credentials (X-Seraph-LoginReason: AUTHENTICATED_FAILED), so the request ran anonymously.`
+- **AND** the request is sent once
+
+#### Scenario: A rate-limited request is retried
+
+- **GIVEN** Jira answers 429 with `Retry-After: 5`, then 200
+- **WHEN** the user runs `af jira comment PROJ-1 --body "Hi"`
+- **THEN** af waits 5 seconds and sends the request again
+- **AND** a line on stderr says that it is retrying
+- **AND** the exit code is 0
+
+#### Scenario: A 5xx on GET or PUT is retried
+
+- **GIVEN** Jira answers 503, then success
+- **WHEN** the user runs `af jira update PROJ-1 --description "Text"`
+- **THEN** af waits 1 second and sends the same request again
+- **AND** the exit code is 0
+
+#### Scenario: A 5xx on POST is not retried
+
+- **GIVEN** Jira answers 503 to a POST
+- **WHEN** the user runs `af jira comment PROJ-1 --body "Hi"`
+- **THEN** the error reads `HTTP 503: Service Unavailable`
+- **AND** the request is sent once, so the comment is not added twice
+
+#### Scenario: Retries run out
+
+- **GIVEN** Jira answers 503 to every GET
+- **WHEN** the user runs `af jira get PROJ-1`
+- **THEN** the request is sent 4 times, waiting 1, 2 and 4 seconds in between
+- **AND** the error for the last response is printed
+- **AND** the exit code is 1

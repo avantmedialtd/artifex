@@ -68,19 +68,52 @@ function getAuthHeader(): string {
     return getSharedAuthHeader();
 }
 
+const MAX_RETRIES = 3;
+const MAX_RETRY_DELAY_MS = 60_000;
+
+// 429 is rejected before processing, so any method may be resent. A 5xx may have been
+// applied already, so only idempotent methods are resent.
+function isRetryable(status: number, method: string): boolean {
+    if (status === 429) return true;
+    return status >= 500 && status <= 599 && ['GET', 'HEAD', 'PUT'].includes(method);
+}
+
+// The Retry-After header (seconds or an HTTP date) capped at 60 s, else 1, 2, 4 s.
+function retryDelayMs(response: Response, retry: number): number {
+    const header = response.headers.get('Retry-After')?.trim();
+    if (header) {
+        const ms = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+        if (Number.isFinite(ms) && ms >= 0) return Math.min(ms, MAX_RETRY_DELAY_MS);
+    }
+    return 1000 * 2 ** (retry - 1);
+}
+
 async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
-    const response = await fetch(url, {
-        ...options,
-        headers: {
-            Authorization: getAuthHeader(),
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            ...options.headers,
-        },
-    });
+    const method = (options.method ?? 'GET').toUpperCase();
+    let response: Response;
+    for (let retry = 1; ; retry++) {
+        response = await fetch(url, {
+            ...options,
+            headers: {
+                Authorization: getAuthHeader(),
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                ...options.headers,
+            },
+        });
+        if (response.ok || retry > MAX_RETRIES || !isRetryable(response.status, method)) break;
+
+        const delay = retryDelayMs(response, retry);
+        await response.body?.cancel().catch(() => undefined);
+        console.error(
+            `Jira answered HTTP ${`${response.status} ${response.statusText}`.trim()}; ` +
+                `retrying in ${Math.ceil(delay / 1000)}s (retry ${retry} of ${MAX_RETRIES})`,
+        );
+        await sleep(delay);
+    }
 
     if (!response.ok) {
-        let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+        let errorMessage = response.statusText;
         try {
             const errorData = (await response.json()) as JiraError;
             if (errorData.errorMessages?.length) {
@@ -101,6 +134,15 @@ async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
             }
         } catch {
             // Use default error message
+        }
+        errorMessage = errorMessage
+            ? `HTTP ${response.status}: ${errorMessage}`
+            : `HTTP ${response.status}`;
+        const loginReason = response.headers.get('X-Seraph-LoginReason');
+        if (loginReason && loginReason !== 'OK') {
+            errorMessage +=
+                `\nJira did not accept the credentials (X-Seraph-LoginReason: ${loginReason}), ` +
+                'so the request ran anonymously.';
         }
         throw new JiraApiError(errorMessage, response.status);
     }

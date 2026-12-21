@@ -951,4 +951,184 @@ describe('jira client', () => {
             );
         });
     });
+
+    describe('HTTP errors and retries', () => {
+        let errSpy: ReturnType<typeof vi.spyOn>;
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+            errSpy.mockRestore();
+        });
+
+        function failure(status: number, headers: Record<string, string> = {}, body?: unknown) {
+            return new Response(body === undefined ? null : JSON.stringify(body), {
+                status,
+                statusText: { 400: 'Bad Request', 503: 'Service Unavailable' }[status] ?? '',
+                headers,
+            });
+        }
+
+        async function caught(promise: Promise<unknown>): Promise<Error & { status?: number }> {
+            const settled = promise.then(
+                () => new Error('did not reject'),
+                (e: Error) => e,
+            );
+            await vi.runAllTimersAsync();
+            return settled;
+        }
+
+        it('puts the status in the message and does not retry a 404', async () => {
+            fetchMock.mockResolvedValueOnce(
+                failure(404, {}, { errorMessages: ['Issue does not exist.'] }),
+            );
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe('HTTP 404: Issue does not exist.');
+            expect(err.status).toBe(404);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('adds a credentials line for an X-Seraph-LoginReason other than OK', async () => {
+            fetchMock.mockResolvedValueOnce(
+                failure(
+                    404,
+                    { 'X-Seraph-LoginReason': 'AUTHENTICATED_FAILED' },
+                    { errorMessages: ['Issue does not exist.'] },
+                ),
+            );
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe(
+                'HTTP 404: Issue does not exist.\n' +
+                    'Jira did not accept the credentials (X-Seraph-LoginReason: AUTHENTICATED_FAILED), ' +
+                    'so the request ran anonymously.',
+            );
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('adds no credentials line when the login reason is OK', async () => {
+            fetchMock.mockResolvedValueOnce(failure(404, { 'X-Seraph-LoginReason': 'OK' }));
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe('HTTP 404');
+        });
+
+        it('keeps HTTP <status>: <statusText> without a double prefix', async () => {
+            fetchMock.mockResolvedValueOnce(failure(400));
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe('HTTP 400: Bad Request');
+        });
+
+        it('retries a PUT after a 503 with the same body and reports it on stderr', async () => {
+            fetchMock.mockResolvedValueOnce(failure(503));
+            fetchMock.mockResolvedValueOnce(mockEmpty());
+            const done = updateIssue('X-1', { summary: 'New' });
+            await vi.runAllTimersAsync();
+            await done;
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(fetchMock.mock.calls[1]![1].body).toBe(fetchMock.mock.calls[0]![1].body);
+            expect(fetchMock.mock.calls[1]![1].method).toBe('PUT');
+            expect(errSpy).toHaveBeenCalledTimes(1);
+            expect(errSpy).toHaveBeenCalledWith(
+                'Jira answered HTTP 503 Service Unavailable; retrying in 1s (retry 1 of 3)',
+            );
+        });
+
+        it('waits for Retry-After on a 429 before retrying a GET', async () => {
+            fetchMock.mockResolvedValueOnce(failure(429, { 'Retry-After': '5' }));
+            fetchMock.mockResolvedValueOnce(mockJsonResponse({ fields: { description: null } }));
+            const done = getIssueDescription('X-1');
+
+            await vi.advanceTimersByTimeAsync(4999);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await done).toBeNull();
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
+        it('reads Retry-After as an HTTP date', async () => {
+            vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+            fetchMock.mockResolvedValueOnce(
+                failure(429, { 'Retry-After': 'Thu, 01 Jan 2026 00:00:10 GMT' }),
+            );
+            fetchMock.mockResolvedValueOnce(mockJsonResponse({ fields: {} }));
+            const done = getIssueDescription('X-1');
+
+            await vi.advanceTimersByTimeAsync(9999);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await done;
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
+        it('caps Retry-After at 60 seconds', async () => {
+            fetchMock.mockResolvedValueOnce(failure(429, { 'Retry-After': '600' }));
+            fetchMock.mockResolvedValueOnce(mockJsonResponse({ fields: {} }));
+            const done = getIssueDescription('X-1');
+
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await done;
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
+        it('ignores a garbage Retry-After and backs off', async () => {
+            fetchMock.mockResolvedValueOnce(failure(429, { 'Retry-After': 'soon' }));
+            fetchMock.mockResolvedValueOnce(mockJsonResponse({ fields: {} }));
+            const done = getIssueDescription('X-1');
+
+            await vi.advanceTimersByTimeAsync(999);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await done;
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
+        it('retries a 429 on a POST', async () => {
+            fetchMock.mockResolvedValueOnce(failure(429));
+            fetchMock.mockResolvedValueOnce(mockJsonResponse({ id: '1' }));
+            const done = addComment('X-1', 'hello');
+            await vi.runAllTimersAsync();
+            await done;
+
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not retry a 503 on a POST', async () => {
+            fetchMock.mockResolvedValueOnce(failure(503));
+            const err = await caught(addComment('X-1', 'hello'));
+
+            expect(err.message).toBe('HTTP 503: Service Unavailable');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not retry a 500 on a DELETE', async () => {
+            fetchMock.mockResolvedValueOnce(failure(500));
+            const err = await caught(deleteComment('X-1', '10'));
+
+            expect(err.status).toBe(500);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('gives up after three retries and throws the last error', async () => {
+            fetchMock.mockImplementation(async () => failure(503));
+            const err = await caught(getIssueDescription('X-1'));
+
+            expect(err.message).toBe('HTTP 503: Service Unavailable');
+            expect(fetchMock).toHaveBeenCalledTimes(4);
+            expect(errSpy.mock.calls.map(c => c[0])).toEqual([
+                'Jira answered HTTP 503 Service Unavailable; retrying in 1s (retry 1 of 3)',
+                'Jira answered HTTP 503 Service Unavailable; retrying in 2s (retry 2 of 3)',
+                'Jira answered HTTP 503 Service Unavailable; retrying in 4s (retry 3 of 3)',
+            ]);
+        });
+    });
 });
