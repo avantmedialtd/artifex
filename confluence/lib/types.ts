@@ -84,22 +84,28 @@ export interface ConfluencePaginatedResponse<T> {
     };
 }
 
-// v1 search result type (CQL search uses v1 API)
+// v1 search result type (GET /wiki/rest/api/search). A result describes a page, a space,
+// a user and so on, so each part is optional.
 export interface ConfluenceSearchResult {
     results: Array<{
-        content: {
+        content?: {
             id: string;
             type: string;
-            status: string;
+            status?: string;
             title: string;
-            _links: { webui: string };
+            _links?: { webui?: string };
         };
+        space?: { key?: string; name?: string };
+        title?: string;
+        url?: string;
+        entityType?: string;
         excerpt?: string;
         lastModified?: string;
     }>;
-    totalSize: number;
-    start: number;
-    limit: number;
+    totalSize?: number;
+    start?: number;
+    limit?: number;
+    size?: number;
     _links?: { next?: string };
 }
 

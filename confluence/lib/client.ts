@@ -377,10 +377,11 @@ export async function addAttachment(
     return response.json() as Promise<{ results: ConfluenceAttachment[] }>;
 }
 
-// Search (v1 API - CQL search)
+// Search (v1 API). /search returns results wrapped with their content, space or user;
+// /content/search returns bare content objects, which formatSearchResults does not read.
 
 export async function search(cql: string, limit: number = 50): Promise<ConfluenceSearchResult> {
     return request<ConfluenceSearchResult>(
-        v1Url(`/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}`),
+        v1Url(`/search?cql=${encodeURIComponent(cql)}&limit=${limit}`),
     );
 }

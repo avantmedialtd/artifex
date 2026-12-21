@@ -811,6 +811,35 @@ describe('embedded media (design D6 of round-trip-adf-media)', () => {
     });
 });
 
+describe('af confluence search', () => {
+    beforeEach(() => {
+        vi.mocked(client.search).mockResolvedValue({ results: [], totalSize: 0 } as never);
+    });
+
+    it('searches plain words as text', async () => {
+        expect(await handleConfluence(['search', 'Acme root CA'])).toBe(0);
+        expect(client.search).toHaveBeenCalledWith('text ~ "Acme root CA"', 50);
+    });
+
+    it('joins several positionals with a space', async () => {
+        expect(await handleConfluence(['search', 'Acme', 'root', 'CA', '--limit', '5'])).toBe(0);
+        expect(client.search).toHaveBeenCalledWith('text ~ "Acme root CA"', 5);
+    });
+
+    it('passes CQL unchanged', async () => {
+        const cql = 'title ~ "certificate" AND type = page';
+        expect(await handleConfluence(['search', cql])).toBe(0);
+        expect(client.search).toHaveBeenCalledWith(cql, 50);
+    });
+
+    it('fails on an empty query', async () => {
+        expect(await handleConfluence(['search'])).toBe(1);
+        expect(await handleConfluence(['search', '  '])).toBe(1);
+        expect(stderr()).toContain('Error: search query required');
+        expect(client.search).not.toHaveBeenCalled();
+    });
+});
+
 describe('other subcommands', () => {
     it('keep --add on label as label names', async () => {
         vi.mocked(client.addLabels).mockResolvedValue([] as never);

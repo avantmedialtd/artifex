@@ -277,11 +277,38 @@ export function formatAttachments(
     return lines.join('\n');
 }
 
-// Search results to markdown
+// Text from the server for one table cell: control characters as `_`, `|` escaped.
+function cell(text: string): string {
+    // eslint-disable-next-line no-control-regex
+    return text.replace(/[\u0000-\u001f\u007f]/g, '_').replace(/\|/g, '\\|');
+}
+
+// The search API marks matched words with these.
+function stripHighlights(text: string): string {
+    return text.replace(/@@@(?:end)?hl@@@/g, '');
+}
+
+function searchExcerpt(excerpt: string | undefined): string {
+    const text = stripHighlights(excerpt ?? '')
+        .replace(/<[^>]*>/g, '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#(?:39|x27);/g, "'")
+        .replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!text) return '-';
+    return cell(text.slice(0, 50));
+}
+
+// Search results to markdown. A result may have no content (a space, a user), so
+// nothing here assumes one.
 export function formatSearchResults(result: ConfluenceSearchResult): string {
     const lines: string[] = [];
+    const total = result.totalSize ?? result.results.length;
 
-    lines.push(`Found ${result.totalSize} result(s)`);
+    lines.push(`Found ${total} result(s)`);
     lines.push('');
 
     if (result.results.length === 0) {
@@ -293,15 +320,25 @@ export function formatSearchResults(result: ConfluenceSearchResult): string {
 
     for (const item of result.results) {
         const c = item.content;
-        const title = c.title.length > 40 ? c.title.slice(0, 37) + '...' : c.title;
-        const excerpt = item.excerpt ? item.excerpt.replace(/<[^>]*>/g, '').slice(0, 50) : '-';
-        const linkedTitle = pageLink(c.id, title, c._links.webui);
-        lines.push(`| ${c.id} | ${c.type} | ${linkedTitle} | ${excerpt} |`);
+        const id = c?.id ?? item.space?.key ?? '-';
+        const type = c?.type ?? item.entityType ?? '-';
+        const fullTitle = stripHighlights(c?.title ?? item.title ?? '').trim() || '(untitled)';
+        const title = cell(fullTitle.length > 40 ? fullTitle.slice(0, 37) + '...' : fullTitle);
+        const baseUrl = getBaseUrl();
+        let linkedTitle = title;
+        if (c) {
+            linkedTitle = pageLink(c.id, title, c._links?.webui);
+        } else if (item.url && baseUrl) {
+            linkedTitle = link(title, `${baseUrl}/wiki${item.url}`);
+        }
+        lines.push(
+            `| ${cell(id)} | ${cell(type)} | ${linkedTitle} | ${searchExcerpt(item.excerpt)} |`,
+        );
     }
 
-    if (result.totalSize > result.results.length) {
+    if (total > result.results.length) {
         lines.push('');
-        lines.push(`*Showing ${result.results.length} of ${result.totalSize} results*`);
+        lines.push(`*Showing ${result.results.length} of ${total} results*`);
     }
 
     return lines.join('\n');

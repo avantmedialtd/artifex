@@ -1,5 +1,6 @@
 import type { DownloadForms } from '../atlassian/lib/download.ts';
 import { formatRemovedMediaWarning, hasMediaWithoutAlt } from '../atlassian/lib/adf-media.ts';
+import { toCql } from '../confluence/lib/cql.ts';
 import { checkStrictArgs, splitOptionToken, type StrictRule } from '../utils/cli-args.ts';
 import { mapWithConcurrency } from '../utils/concurrency.ts';
 import { error } from '../utils/output.ts';
@@ -198,7 +199,7 @@ USAGE:
 PAGE COMMANDS:
   get <page-id>              Get page content and metadata
   list <space-key>           List pages in a space
-  search "<cql>"             Search with CQL (Confluence Query Language)
+  search "<cql or words>"    Search with CQL, or plain words as text ~ "..."
   create                     Create a new page
   update <page-id>           Update page content or metadata
   delete <page-id>           Delete a page
@@ -298,6 +299,7 @@ EXAMPLES:
   af confluence get 12345
   af confluence list MYSPACE --limit 20
   af confluence search "title = 'Meeting Notes'"
+  af confluence search Acme root CA
   af confluence create --space MYSPACE --title "New Page" --body "Hello world"
   af confluence create --space MYSPACE --title "From File" --body-file ./doc.md
   af confluence update 12345 --title "Updated Title"
@@ -389,12 +391,14 @@ export async function handleConfluence(args: string[]): Promise<number> {
             }
 
             case 'search': {
-                const cql = subArgs[0];
-                if (!cql) {
-                    error('Error: CQL query required. Usage: af confluence search "<cql>"');
+                const query = subArgs.join(' ');
+                if (!query.trim()) {
+                    error(
+                        'Error: search query required. Usage: af confluence search "<cql or words>"',
+                    );
                     return 1;
                 }
-                const result = await client.search(cql, options.limit ?? 50);
+                const result = await client.search(toCql(query), options.limit ?? 50);
                 fmt.output(json ? result : fmt.formatSearchResults(result), json);
                 break;
             }
