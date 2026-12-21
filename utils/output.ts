@@ -100,5 +100,9 @@ export function link(text: string, url: string): string {
     // - \x07 (BEL) terminates the URL
     // - TEXT is displayed
     // - \x1b]8;;\x07 closes the hyperlink
-    return `\x1b]8;;${url}\x07${text}\x1b]8;;\x07`;
+    // A control character in the URL would end the sequence early and let the rest of the
+    // URL run as terminal escapes, so each one is percent-encoded.
+    // eslint-disable-next-line no-control-regex
+    const safeUrl = url.replace(/[\u0000-\u001f\u007f-\u009f]/g, c => encodeURIComponent(c));
+    return `\x1b]8;;${safeUrl}\x07${text}\x1b]8;;\x07`;
 }

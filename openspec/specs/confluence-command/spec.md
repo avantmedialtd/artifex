@@ -51,6 +51,26 @@ The CLI SHALL support core page operations via subcommands.
 - **THEN** the query is sent as `text ~ "Acme root CA"`
 - **AND** matching pages are displayed
 
+#### Scenario: Search words that hold an operator
+
+- **GIVEN** valid Atlassian credentials in environment
+- **WHEN** the user runs `af confluence search "how to sign in (SSO)"` or `af confluence search NODE_ENV=production`
+- **THEN** the query does not start with a CQL field, so it is sent as `text ~ "…"`
+
+#### Scenario: Search mode chosen by the user
+
+- **WHEN** the user runs `af confluence search "myAppField = 5" --cql`
+- **THEN** the query is sent as written
+- **WHEN** the user runs `af confluence search "type = module" --text`
+- **THEN** the query is sent as `text ~ "type = module"`
+
+#### Scenario: Search word that starts with two dashes
+
+- **WHEN** the user runs `af confluence search curl --insecure option`
+- **THEN** the command fails with an unknown-option error and sends no request
+- **WHEN** the user runs `af confluence search -- curl --insecure option`
+- **THEN** the query is sent as `text ~ "curl --insecure option"`
+
 #### Scenario: Search results without page content
 
 - **GIVEN** valid Atlassian credentials in environment
