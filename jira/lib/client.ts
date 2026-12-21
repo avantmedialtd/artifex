@@ -88,8 +88,44 @@ function retryDelayMs(response: Response, retry: number): number {
     return 1000 * 2 ** (retry - 1);
 }
 
+// A response whose X-Seraph-LoginReason is not OK ran anonymously: Jira did not accept the
+// credentials, and sending them again changes nothing.
+function rejectedLoginReason(response: Response): string | null {
+    const reason = response.headers.get('X-Seraph-LoginReason');
+    return reason && reason !== 'OK' ? reason : null;
+}
+
+// Requests that began before the last cancelPendingRetries() call are no longer resent.
+let retryGeneration = 0;
+const pendingRetryWaits = new Set<() => void>();
+
+/**
+ * Stop resending the requests that are under way. `af jira` calls this when a command has
+ * finished: a request running next to the one that failed the command (`Promise.all`) would
+ * otherwise keep the process alive through its waits, and print retry lines after the error.
+ * A wait in progress ends at once and its request fails with the response it already has.
+ */
+export function cancelPendingRetries(): void {
+    retryGeneration++;
+    for (const wake of pendingRetryWaits) wake();
+}
+
+// sleep() that cancelPendingRetries() can end early.
+function retryWait(ms: number): Promise<void> {
+    return new Promise(resolve => {
+        const wake = () => {
+            clearTimeout(timer);
+            pendingRetryWaits.delete(wake);
+            resolve();
+        };
+        const timer = setTimeout(wake, ms);
+        pendingRetryWaits.add(wake);
+    });
+}
+
 async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
     const method = (options.method ?? 'GET').toUpperCase();
+    const generation = retryGeneration;
     let response: Response;
     for (let retry = 1; ; retry++) {
         response = await fetch(url, {
@@ -102,14 +138,17 @@ async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
             },
         });
         if (response.ok || retry > MAX_RETRIES || !isRetryable(response.status, method)) break;
+        if (rejectedLoginReason(response) || generation !== retryGeneration) break;
 
         const delay = retryDelayMs(response, retry);
-        await response.body?.cancel().catch(() => undefined);
         console.error(
             `Jira answered HTTP ${`${response.status} ${response.statusText}`.trim()}; ` +
                 `retrying in ${Math.ceil(delay / 1000)}s (retry ${retry} of ${MAX_RETRIES})`,
         );
-        await sleep(delay);
+        await retryWait(delay);
+        // Cancelled during the wait: report the response in hand.
+        if (generation !== retryGeneration) break;
+        await response.body?.cancel().catch(() => undefined);
     }
 
     if (!response.ok) {
@@ -138,8 +177,8 @@ async function jiraFetch<T>(url: string, options: RequestInit): Promise<T> {
         errorMessage = errorMessage
             ? `HTTP ${response.status}: ${errorMessage}`
             : `HTTP ${response.status}`;
-        const loginReason = response.headers.get('X-Seraph-LoginReason');
-        if (loginReason && loginReason !== 'OK') {
+        const loginReason = rejectedLoginReason(response);
+        if (loginReason) {
             errorMessage +=
                 `\nJira did not accept the credentials (X-Seraph-LoginReason: ${loginReason}), ` +
                 'so the request ran anonymously.';

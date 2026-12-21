@@ -1007,6 +1007,36 @@ describe('handleJira prose input', () => {
             expect(client.updateComment).not.toHaveBeenCalled();
         });
 
+        it('stops retrying the remote links once get has failed on the issue', async () => {
+            vi.stubEnv('ATLASSIAN_BASE_URL', 'https://test.atlassian.net');
+            vi.stubEnv('ATLASSIAN_EMAIL', 'user@test.com');
+            vi.stubEnv('ATLASSIAN_API_TOKEN', 'tok');
+            const real =
+                await vi.importActual<typeof import('../jira/lib/client.ts')>(
+                    '../jira/lib/client.ts',
+                );
+            vi.mocked(client.getIssue).mockImplementation(real.getIssue);
+            const fetchMock = vi.fn(async (url: string) =>
+                String(url).includes('/remotelink')
+                    ? new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
+                    : new Response(JSON.stringify({ errorMessages: ['No such issue.'] }), {
+                          status: 404,
+                      }),
+            );
+            vi.stubGlobal('fetch', fetchMock);
+            vi.useFakeTimers();
+            try {
+                // The issue's 404 fails the command at once; the 60 s wait must go with it.
+                expect(await run('get', 'NOPE-1')).toBe(1);
+                expect(vi.getTimerCount()).toBe(0);
+                await vi.runAllTimersAsync();
+                expect(fetchMock).toHaveBeenCalledTimes(2);
+            } finally {
+                vi.useRealTimers();
+                vi.unstubAllGlobals();
+            }
+        });
+
         it('sends only the POST when adding a comment, with a default inline file', async () => {
             const SITE = 'https://test.atlassian.net';
             vi.stubEnv('ATLASSIAN_BASE_URL', SITE);

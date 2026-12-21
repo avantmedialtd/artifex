@@ -1317,7 +1317,7 @@ The Jira reference (`af jira --help`, `af help jira`) SHALL document the `reques
 
 ### Requirement: Jira HTTP errors and transient failures
 
-Every error that `af jira` raises for a non-2xx Jira response SHALL start its message with `HTTP <status>`, followed by `: ` and Jira's message when there is one. When the response carries an `X-Seraph-LoginReason` header other than `OK`, the message SHALL add a line saying that Jira did not accept the credentials and the request ran anonymously, and the request SHALL NOT be retried. A response with status 429 SHALL be retried for any method, and a response with a 5xx status SHALL be retried for GET, HEAD and PUT only, at most 3 times. The wait SHALL be the `Retry-After` value, capped at 60 seconds, or else 1, 2 and 4 seconds. Each retry SHALL be announced on stderr. After the last retry the error for the last response SHALL be raised.
+Every error that `af jira` raises for a non-2xx Jira response SHALL start its message with `HTTP <status>`, followed by `: ` and Jira's message when there is one. When the response carries an `X-Seraph-LoginReason` header other than `OK`, the message SHALL add a line saying that Jira did not accept the credentials and the request ran anonymously, and the request SHALL NOT be retried. A response with status 429 SHALL be retried for any method, and a response with a 5xx status SHALL be retried for GET, HEAD and PUT only, at most 3 times. The wait SHALL be the `Retry-After` value, capped at 60 seconds, or else 1, 2 and 4 seconds. Each retry SHALL be announced on stderr. After the last retry the error for the last response SHALL be raised. When a command has finished, a request that is still waiting to be retried SHALL NOT be sent again, and the wait SHALL end at once.
 
 #### Scenario: The status is part of the message
 
@@ -1332,6 +1332,20 @@ Every error that `af jira` raises for a non-2xx Jira response SHALL start its me
 - **WHEN** the user runs `af jira get PROJ-1`
 - **THEN** the error has a line `Jira did not accept the credentials (X-Seraph-LoginReason: AUTHENTICATED_FAILED), so the request ran anonymously.`
 - **AND** the request is sent once
+
+#### Scenario: Rejected credentials are not retried
+
+- **GIVEN** Jira answers a GET with 503 and the header `X-Seraph-LoginReason: AUTHENTICATED_FAILED`
+- **WHEN** the user runs `af jira get PROJ-1`
+- **THEN** the request is sent once
+- **AND** the error has the line saying that Jira did not accept the credentials
+
+#### Scenario: A failed command does not wait for another request's retry
+
+- **GIVEN** Jira answers 404 for the issue and 429 with `Retry-After: 60` for its remote links
+- **WHEN** the user runs `af jira get PROJ-1`
+- **THEN** the error for the 404 is printed and af exits with code 1 without waiting
+- **AND** the remote links request is not sent again
 
 #### Scenario: A rate-limited request is retried
 
