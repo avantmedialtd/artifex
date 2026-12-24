@@ -7,6 +7,13 @@ import path from 'path';
 import os from 'os';
 
 const TEST_FIXTURE_DIR = path.join(process.cwd(), 'test', 'fixtures');
+
+/** The credentials-free config home test/setup.ts set; a child given its own env needs it. */
+function isolatedConfigHome(): string {
+    const dir = process.env.XDG_CONFIG_HOME;
+    if (!dir) throw new Error('test/setup.ts did not set XDG_CONFIG_HOME');
+    return dir;
+}
 const ORIGINAL_PACKAGE_JSON = path.join(TEST_FIXTURE_DIR, 'package.json');
 const BACKUP_PACKAGE_JSON = path.join(TEST_FIXTURE_DIR, 'package.json.backup');
 
@@ -465,6 +472,10 @@ describe('Jira comment from stdin', () => {
                     env: {
                         PATH: process.env.PATH ?? '',
                         HOME: process.env.HOME ?? '',
+                        // From test/setup.ts: keeps the child away from the
+                        // developer's real ~/.config/artifex/credentials.env,
+                        // whose token would win over the fake values below.
+                        XDG_CONFIG_HOME: isolatedConfigHome(),
                         ATLASSIAN_BASE_URL: jira.baseUrl,
                         ATLASSIAN_EMAIL: 'stdin-test@example.invalid',
                         ATLASSIAN_API_TOKEN: 'not-a-real-token',

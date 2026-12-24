@@ -1,5 +1,6 @@
 import { header, section, listItem, error } from '../utils/output.ts';
 import { getVersion } from '../utils/version.ts';
+import { showAuthHelp } from './auth.ts';
 import { showBitbucketHelp } from './bitbucket.ts';
 import { showConfluenceHelp } from './confluence.ts';
 import { showJiraHelp } from './jira.ts';
@@ -13,6 +14,7 @@ const PRODUCT_HELP: Record<string, () => void> = {
     confluence: showConfluenceHelp,
     bitbucket: showBitbucketHelp,
     bb: showBitbucketHelp,
+    auth: showAuthHelp,
 };
 
 /**
@@ -132,6 +134,7 @@ function showGeneralHelp(): void {
     listItem('watch                  Continuously show updated TODO items (with idle indicator)');
     listItem('versions reset         Reset version worktrees to HEAD');
     listItem('versions push          Force push version worktrees');
+    listItem('auth status            Show where service credentials come from (never values)');
     listItem('jenkins <subcommand>   Jenkins build visibility (jobs, builds, logs, etc.)');
     listItem('jira <subcommand>      Manage Jira issues (get, list, create, etc.)');
     listItem('confluence <sub>      Manage Confluence pages (get, list, create, etc.)');

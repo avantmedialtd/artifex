@@ -10,7 +10,7 @@ Every command is non-interactive, scriptable, and speaks structured JSON — whi
 
 - **One CLI, many services** — Jira, Confluence, Bitbucket, SonarQube and Jenkins behind a single `af` command with consistent verbs (`get` / `list` / `search` / `create` / `update`).
 - **Agent-friendly by design** — non-interactive, deterministic, and `--json` on most commands, so an AI agent can parse output and chain calls instead of clicking through web UIs.
-- **One auth surface** — credentials come from environment variables (or a `.env` file); no per-command login dance.
+- **One auth surface** — credentials come from a per-user `chmod 600` file that stays out of the environment, or from environment variables (or a `.env` file); no per-command login dance.
 - **Fast** — runs TypeScript directly via the bundled [Bun](https://bun.sh) runtime, no build step.
 - **Workflow-aware** — first-class support for the OpenSpec change workflow plus git worktree and release automation helpers.
 
@@ -45,7 +45,28 @@ bun link
 
 ## Authentication & configuration
 
-Service commands read their credentials from environment variables. Export them in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically.
+Service commands read their credentials from a per-user credentials file, or else from environment variables. Export them in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically. The variable names below work in all three places.
+
+### Credentials file (recommended)
+
+Put the variables in `~/.config/artifex/credentials.env` (or `$XDG_CONFIG_HOME/artifex/credentials.env`, or any path in `AF_CREDENTIALS_FILE`) and make it readable by you only:
+
+```bash
+mkdir -p ~/.config/artifex
+cat > ~/.config/artifex/credentials.env <<'AF_CREDENTIALS'
+ATLASSIAN_BASE_URL=https://your-domain.atlassian.net
+ATLASSIAN_EMAIL=you@example.com
+ATLASSIAN_API_TOKEN=your-api-token
+AF_CREDENTIALS
+chmod 600 ~/.config/artifex/credentials.env
+af auth status   # where each service's credentials come from; never prints a value
+```
+
+- **Values stay inside af.** They are never copied into the environment, so `env`, `printenv` and the commands af runs (such as the `af stop-hook` command) never see them.
+- **Each service comes from one place.** When the file holds a service's token (`ATLASSIAN_API_TOKEN`, `BITBUCKET_API_TOKEN`, `JENKINS_API_TOKEN` or `SONAR_TOKEN`, or a legacy name), all of that service's values are read from the file, and the environment and `./.env` are ignored for it. A token from the file is therefore only ever sent to the base URL written next to it. For SonarQube that means `SONAR_BASE_URL` must be in the file too; `sonar.host.url` is not used. A service the file does not mention is read from the environment as before.
+- **Like ssh, af refuses a file that other users can read or write, or that you do not own**, and names the `chmod 600` fix. These checks apply on macOS and Linux; on Windows the file is protected by your user profile's access control lists.
+
+**Using af from an AI coding agent.** The file keeps tokens out of the environment an agent can dump, but the agent runs as you, so stop its own tools from reading the file. In Claude Code, for example, deny `Read(~/.config/artifex/**)` and `Edit(~/.config/artifex/**)`, and enable the Bash sandbox, which applies those rules to shell commands too. List `af` under the sandbox's `excludedCommands` so that af itself can still read the file. Also install af from npm rather than linking a checkout the agent can edit, since an agent that can change af's code can change what it prints.
 
 ### Atlassian (Jira + Confluence)
 

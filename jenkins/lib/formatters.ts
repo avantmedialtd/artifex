@@ -13,10 +13,11 @@ import type {
     JenkinsPipelineRun,
     BuildResult,
 } from './types.ts';
+import { peekCredential } from '../../utils/credentials.ts';
 import { link } from '../../utils/output.ts';
 
 function getBaseUrl(): string {
-    return process.env.JENKINS_BASE_URL?.replace(/\/$/, '') ?? '';
+    return peekCredential('jenkins', 'baseUrl')?.replace(/\/$/, '') ?? '';
 }
 
 export function jobLink(name: string, url?: string): string {

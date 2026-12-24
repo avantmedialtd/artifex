@@ -12,7 +12,8 @@
  *   - App password (legacy, being deprecated):
  *       https://bitbucket.org/account/settings/app-passwords/
  *
- * Configure via environment variables:
+ * Configure in the per-user credentials file or the environment (see
+ * utils/credentials.ts):
  *   BITBUCKET_USERNAME=<bitbucket username or workspace token label>
  *   BITBUCKET_API_TOKEN=<workspace API token / app password>
  *
@@ -32,15 +33,22 @@ import {
     request as sharedRequest,
     requestText as sharedRequestText,
 } from '../../atlassian/lib/request.ts';
+import { missingCredentialHint, resolveCredentials } from '../../utils/credentials.ts';
 
 let _authHeader: string | null = null;
 
 export function getBitbucketAuthHeader(): string {
     if (_authHeader) return _authHeader;
 
-    const username =
-        process.env.BITBUCKET_USERNAME ?? process.env.ATLASSIAN_EMAIL ?? process.env.JIRA_EMAIL;
-    const token = process.env.BITBUCKET_API_TOKEN ?? process.env.BITBUCKET_APP_PASSWORD;
+    const resolved = resolveCredentials('bitbucket');
+    const username = resolved.values.username;
+    const token = resolved.values.apiToken;
+
+    if (resolved.source === 'file' && !username) {
+        throw new Error(
+            `BITBUCKET_USERNAME is not set. ${missingCredentialHint(resolved, 'BITBUCKET_USERNAME')}`,
+        );
+    }
 
     if (!username || !token) {
         throw new Error(
@@ -49,7 +57,8 @@ export function getBitbucketAuthHeader(): string {
                 '  BITBUCKET_API_TOKEN=<workspace API token or app password>\n\n' +
                 'Generate a workspace API token in Bitbucket: ' +
                 'https://bitbucket.org/<workspace>/workspace/settings/api-tokens\n' +
-                'BITBUCKET_USERNAME falls back to ATLASSIAN_EMAIL/JIRA_EMAIL when unset.',
+                'BITBUCKET_USERNAME falls back to ATLASSIAN_EMAIL/JIRA_EMAIL when unset.\n' +
+                missingCredentialHint(resolved, 'BITBUCKET_API_TOKEN'),
         );
     }
 

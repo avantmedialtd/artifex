@@ -1,8 +1,15 @@
 /**
  * Jenkins configuration module.
  *
- * Reads credentials from JENKINS_* environment variables.
+ * Reads JENKINS_* credentials from the per-user credentials file or the
+ * environment (see utils/credentials.ts).
  */
+
+import {
+    missingCredentialHint,
+    resolveCredentials,
+    type ResolvedCredentials,
+} from '../../utils/credentials.ts';
 
 export interface JenkinsConfig {
     baseUrl: string;
@@ -10,12 +17,15 @@ export interface JenkinsConfig {
     apiToken: string;
 }
 
-function getRequiredEnvVar(name: string): string {
-    const value = process.env[name];
+function requireValue(resolved: ResolvedCredentials, key: string, name: string): string {
+    const value = resolved.values[key];
     if (!value) {
+        if (resolved.source === 'file') {
+            throw new Error(`${name} is not set. ${missingCredentialHint(resolved, name)}`);
+        }
         throw new Error(
-            `${name} is not set. ` +
-                'Create a .env file in your project directory with:\n' +
+            `${name} is not set. ${missingCredentialHint(resolved, name)}\n` +
+                'The variables are:\n' +
                 '  JENKINS_BASE_URL=https://jenkins.example.com\n' +
                 '  JENKINS_USER=your-username\n' +
                 '  JENKINS_API_TOKEN=your-api-token',
@@ -25,9 +35,10 @@ function getRequiredEnvVar(name: string): string {
 }
 
 export function getJenkinsConfig(): JenkinsConfig {
+    const resolved = resolveCredentials('jenkins');
     return {
-        baseUrl: getRequiredEnvVar('JENKINS_BASE_URL').replace(/\/$/, ''),
-        user: getRequiredEnvVar('JENKINS_USER'),
-        apiToken: getRequiredEnvVar('JENKINS_API_TOKEN'),
+        baseUrl: requireValue(resolved, 'baseUrl', 'JENKINS_BASE_URL').replace(/\/$/, ''),
+        user: requireValue(resolved, 'user', 'JENKINS_USER'),
+        apiToken: requireValue(resolved, 'apiToken', 'JENKINS_API_TOKEN'),
     };
 }
