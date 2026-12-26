@@ -2,8 +2,8 @@
 //
 // Points the credentials file lookup (utils/credentials.ts) at a directory
 // that does not exist, so that no test reads a developer's real
-// ~/.config/artifex/credentials.env and the environment-based tests keep
-// testing the environment. Tests of the file itself set AF_CREDENTIALS_FILE.
+// ~/.config/artifex/credentials.env: it would fill in every variable a test
+// leaves unset. Tests of the file itself set AF_CREDENTIALS_FILE.
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 

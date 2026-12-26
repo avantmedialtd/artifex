@@ -131,6 +131,9 @@
         "Bvalues",
         "resends",
         "recognise",
-        "altssh"
+        "altssh",
+        "EACCES",
+        "EPERM",
+        "unsandboxed"
     ]
 }

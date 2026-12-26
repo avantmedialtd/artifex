@@ -112,11 +112,10 @@ OPTIONS:
                         from sonar-project.properties).
   --json                Output raw API responses as JSON.
 
-CONFIGURATION (credentials file or environment variables):
+CONFIGURATION (environment variables, or else the credentials file):
   SONAR_TOKEN           Required. User token for SonarQube.
   SONAR_BASE_URL        Optional. Falls back to sonar.host.url in
-                        sonar-project.properties. Required in the
-                        credentials file when SONAR_TOKEN is there.
+                        sonar-project.properties.
   Run 'af auth status' to see where each value comes from.
 
 EXAMPLES:

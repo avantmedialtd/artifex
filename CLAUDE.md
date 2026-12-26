@@ -42,7 +42,7 @@ jira/lib/            - Jira API client and formatters
 confluence/lib/      - Confluence API client and formatters
 utils/               - Utility modules
 ├── output.ts        - Terminal output formatting with ANSI colors
-├── credentials.ts   - Per-service credentials from the chmod 600 credentials file or the environment
+├── credentials.ts   - Per-service credentials: the environment first, then the chmod 600 credentials file
 ├── env.ts           - .env parsing (parseEnvContent) and loadEnv for ./.env
 ├── claude.ts        - Claude Code CLI availability check
 ├── text-input.ts    - Prose input from an inline flag, a -file twin, or stdin (readProse)
@@ -346,16 +346,20 @@ Add to your `.claude/settings.json`:
 
 Every service command gets its credentials from `resolveCredentials(service)` in `utils/credentials.ts`; nothing else reads a credential variable from `process.env`.
 
-- **The credentials file.** `$AF_CREDENTIALS_FILE`, else `$XDG_CONFIG_HOME/artifex/credentials.env` (only when absolute), else `~/.config/artifex/credentials.env`. Same `KEY=value` names as the environment, parsed by `parseEnvContent` in `utils/env.ts`. Its values stay in the module and are never copied into `process.env`, so `env`, child processes (the `af stop-hook` command) and anything an agent runs in the shell never see them. A missing default file is not an error; a missing `AF_CREDENTIALS_FILE` is.
-- **Refused like ssh.** On POSIX, a file that the group or others can read or write (`mode & 0o077`), that the current user does not own, or that is not a regular file throws `CredentialsFileError` naming the `chmod 600` fix. The checks run on the opened descriptor, so a symlink is judged by its target. Windows has no such bits, so there af relies on the user profile's access control lists and `af auth status` shows no mode.
-- **Each service comes from one source.** `SERVICES` lists each service's keys, every key with its variable names (preferred first, then legacy fallbacks), and its token key. When the file has the token, every value of that service comes from the file and the environment is ignored for it, base URL included, so a token from the file only ever goes to the site named next to it. Otherwise the service is read from the environment as before. Sonar follows the same rule: with `SONAR_TOKEN` in the file, `SONAR_BASE_URL` must be there too and `sonar.host.url` is not used. An empty value counts as unset.
+- **The environment wins, variable by variable.** `SERVICES` lists each service's keys, every key with its variable names (preferred first, then legacy fallbacks). For each name in that order, `resolveCredentials` takes the environment's value, or else the file's, so a key's preferred name is tried in both places before a fallback name is (a file's `BITBUCKET_USERNAME` beats an `ATLASSIAN_EMAIL` in the environment). An empty value counts as unset. The result carries `values`, `from` (the variable name) and `sources` (`env` or `file`) per key. The file therefore behaves like a `.env` shared by every directory, and an environment-only setup works exactly as before.
+    - The file does not tie a token to a site: the base URL, and the proxy variables Bun's `fetch` honors, can come from the environment or `./.env`.
+    - Sonar's base URL is `SONAR_BASE_URL` (environment, then file), then `sonar.host.url` from `sonar-project.properties`.
+- **The credentials file.** `$AF_CREDENTIALS_FILE`, else `$XDG_CONFIG_HOME/artifex/credentials.env` (only when absolute), else `~/.config/artifex/credentials.env`. Same `KEY=value` names as the environment, parsed by `parseEnvContent` in `utils/env.ts`. Its values stay in the module and are never copied into `process.env`, so `env`, child processes (the `af stop-hook` command) and anything an agent runs in the shell never see them.
+- **When there is no usable file.** A missing default file is not an error. Neither is a default file the process may not open (`EACCES` / `EPERM`: a CI container with another user's home directory, or an agent sandbox that hides the file): only the environment is used, `credentialsFileUnreadable()` returns the open error, and `missingCredentialHint()` adds it to a "not set" error. With `AF_CREDENTIALS_FILE`, a missing or unreadable file is an error.
+- **Refused like ssh.** On POSIX, a file that the group or others can read or write (`mode & 0o077`), that the current user does not own, or that is not a regular file throws `CredentialsFileError` naming the `chmod 600` fix, even when the environment sets every value. The checks run on the opened descriptor, so a symlink is judged by its target. Windows has no such bits, so there af relies on the user profile's access control lists and `af auth status` shows no mode.
+- **Never sent to a service.** `isCredentialsFile(path)` recognizes the file by path, by device and inode (a hard link) and by real path (a symlink). Every command that reads a file the user names and sends its contents out refuses it: `readProse` (the `-file` flags), `addAttachment` in the Jira and Confluence clients, and `planUploads` for `af bb downloads upload`. A new command of that kind must call `assertNotCredentialsFile(path)` before it reads.
 - `peekCredential(service, key)` never throws and is for display only (the base URL in the formatters' links).
-- **Tests.** `test/setup.ts` (vitest `setupFiles`) points `XDG_CONFIG_HOME` at a directory that does not exist, so no test reads a developer's real file; tests of the file set `AF_CREDENTIALS_FILE` and call `resetCredentialsCache()`. A test that starts af with its own `env` must pass `XDG_CONFIG_HOME` through (see `isolatedConfigHome` in `integration.test.ts`), or the child reads the real file and its token wins over the test's fake values.
-- **`af auth status [--json]`** (`commands/auth.ts`) shows the file in use and, per service, its source (`file`, `env`, `none`) and which variables are set (and from which fallback name). It never prints a value, and exits 1 when the file cannot be used.
+- **Tests.** `test/setup.ts` (vitest `setupFiles`) points `XDG_CONFIG_HOME` at a directory that does not exist, so no test reads a developer's real file; tests of the file set `AF_CREDENTIALS_FILE` and call `resetCredentialsCache()`. A test that starts af with its own `env` must pass `XDG_CONFIG_HOME` through (see `isolatedConfigHome` in `integration.test.ts`), or the child reads the real file, which fills in every variable the test left unset.
+- **`af auth status [--json]`** (`commands/auth.ts`) shows the file in use and, per service, where each variable comes from (`environment`, `credentials file` or `not set`, and the fallback name when one was used). `--json` gives `file.status` (`found`, `missing`, `unreadable` or `error`) and per variable `{ set, source?, from? }`. It never prints a value. It exits 1 when the file is unsafe or `AF_CREDENTIALS_FILE` cannot be read, and 0 when a default file is merely missing or unreadable.
 
 ### Atlassian Configuration
 
-The Jira, Confluence, and Bitbucket commands share authentication via the credentials file or environment variables (see Credentials). The preferred variable names are `ATLASSIAN_*`, with `JIRA_*` supported as legacy fallback:
+The Jira, Confluence, and Bitbucket commands share authentication via environment variables or the credentials file (see Credentials). The preferred variable names are `ATLASSIAN_*`, with `JIRA_*` supported as legacy fallback:
 
 ```
 ATLASSIAN_BASE_URL=https://your-domain.atlassian.net
@@ -367,7 +371,7 @@ Legacy variables (`JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`) are also supp
 
 The shared infrastructure lives in `atlassian/lib/`:
 
-- `config.ts` - Reads the `atlassian` credentials (file or env) with fallback logic
+- `config.ts` - Reads the `atlassian` credentials (env, then file) with fallback logic
 - `adf.ts` - Markdown ↔ ADF converters used by both Jira and Confluence. A facade over three modules:
     - `markdown-to-adf.ts` lexes GitHub-flavored markdown with `marked` (one module-level `Marked` instance, `.lexer()` only, never `setOptions`/`use`) and maps the tokens to ADF with af's own rules: a single newline is a hard break, raw HTML stays literal text, the `code` mark is combined only with links, nested quotes are flattened, and task items become ☐ / ☑ bullets rather than ADF task items. Input nested more than 100 levels deep, or deep enough to overflow the stack, is kept as written.
     - `---` directly under a line of text is a setext heading underline (as on GitHub), so a separator needs a blank line before it.
@@ -609,8 +613,7 @@ The `af sonar` command provides read-only inspection of a self-hosted SonarQube 
 ```
 SONAR_TOKEN=<user token>           # required
 SONAR_BASE_URL=https://...          # optional, falls back to sonar.host.url
-                                    # in sonar-project.properties (required in the
-                                    # credentials file when SONAR_TOKEN is there)
+                                    # in sonar-project.properties
 ```
 
 **Project key resolution** walks the same path `sonar-scanner` does:

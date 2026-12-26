@@ -474,7 +474,7 @@ describe('Jira comment from stdin', () => {
                         HOME: process.env.HOME ?? '',
                         // From test/setup.ts: keeps the child away from the
                         // developer's real ~/.config/artifex/credentials.env,
-                        // whose token would win over the fake values below.
+                        // which would fill in any variable not set below.
                         XDG_CONFIG_HOME: isolatedConfigHome(),
                         ATLASSIAN_BASE_URL: jira.baseUrl,
                         ATLASSIAN_EMAIL: 'stdin-test@example.invalid',

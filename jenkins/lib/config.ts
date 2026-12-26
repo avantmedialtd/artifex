@@ -1,8 +1,8 @@
 /**
  * Jenkins configuration module.
  *
- * Reads JENKINS_* credentials from the per-user credentials file or the
- * environment (see utils/credentials.ts).
+ * Reads JENKINS_* credentials from the environment, or else from the per-user
+ * credentials file (see utils/credentials.ts).
  */
 
 import {
@@ -20,11 +20,8 @@ export interface JenkinsConfig {
 function requireValue(resolved: ResolvedCredentials, key: string, name: string): string {
     const value = resolved.values[key];
     if (!value) {
-        if (resolved.source === 'file') {
-            throw new Error(`${name} is not set. ${missingCredentialHint(resolved, name)}`);
-        }
         throw new Error(
-            `${name} is not set. ${missingCredentialHint(resolved, name)}\n` +
+            `${name} is not set. ${missingCredentialHint()}\n` +
                 'The variables are:\n' +
                 '  JENKINS_BASE_URL=https://jenkins.example.com\n' +
                 '  JENKINS_USER=your-username\n' +

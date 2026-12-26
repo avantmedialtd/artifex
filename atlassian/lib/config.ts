@@ -1,9 +1,9 @@
 /**
  * Shared Atlassian configuration module.
  *
- * Reads credentials from the per-user credentials file or the environment
- * (see utils/credentials.ts), with ATLASSIAN_* preferred and JIRA_* as legacy
- * fallback. Used by both Jira and Confluence clients.
+ * Reads credentials from the environment, or else from the per-user
+ * credentials file (see utils/credentials.ts), with ATLASSIAN_* preferred and
+ * JIRA_* as legacy fallback. Used by both Jira and Confluence clients.
  */
 
 import {
@@ -30,11 +30,8 @@ function requireValue(
 ): string {
     const value = resolved.values[key];
     if (!value) {
-        if (resolved.source === 'file') {
-            throw new Error(`${name} is not set. ${missingCredentialHint(resolved, name)}`);
-        }
         throw new Error(
-            `${name} is not set. ${missingCredentialHint(resolved, name)}\n` +
+            `${name} is not set. ${missingCredentialHint()}\n` +
                 'The variables are:\n' +
                 '  ATLASSIAN_BASE_URL=https://your-domain.atlassian.net\n' +
                 '  ATLASSIAN_EMAIL=your-email@example.com\n' +
@@ -47,7 +44,7 @@ function requireValue(
 }
 
 /**
- * Get Atlassian configuration from the credentials file or the environment.
+ * Get Atlassian configuration from the environment or the credentials file.
  * Prefers ATLASSIAN_* variables, falls back to JIRA_* for backward compatibility.
  */
 export function getAtlassianConfig(): AtlassianConfig {

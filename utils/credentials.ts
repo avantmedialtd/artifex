@@ -1,41 +1,48 @@
 /**
  * Credential resolution for the service commands.
  *
- * Credentials come from one of two sources, chosen per service:
+ * Every variable is looked up in two places, in this order:
  *
- * 1. The per-user credentials file: `$AF_CREDENTIALS_FILE`, else
+ * 1. The environment (including a `.env` in the working directory), as before.
+ * 2. The per-user credentials file: `$AF_CREDENTIALS_FILE`, else
  *    `$XDG_CONFIG_HOME/artifex/credentials.env`, else
  *    `~/.config/artifex/credentials.env`. It uses the same `KEY=value` names as
- *    the environment. Its values are kept in this module and never copied into
- *    `process.env`, so child processes and anything that dumps the environment
- *    never see them.
- * 2. The environment (including a `.env` in the working directory), as before.
+ *    the environment.
  *
- * A service is resolved as a whole: when the file holds the service's token,
- * every value of that service (base URL, user name) comes from the file and the
- * environment is ignored for it. A token from the file can therefore only be
- * sent to the site named next to it, never to a host set in the environment.
+ * So the environment wins, variable by variable, and the file fills in what the
+ * environment leaves unset. It behaves like a `.env` shared by every directory,
+ * with one difference: its values are kept in this module and never copied into
+ * `process.env`, so child processes and anything that dumps the environment
+ * never see them.
  *
  * Like ssh, the file is refused when other users can read or write it, or when
- * it is not owned by the current user.
+ * it is not owned by the current user. A default file that is missing, or that
+ * this process is not allowed to open, is simply not used.
  */
 
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import {
+    closeSync,
+    constants,
+    fstatSync,
+    openSync,
+    readFileSync,
+    realpathSync,
+    statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { parseEnvContent } from './env.ts';
 
 export type ServiceName = 'atlassian' | 'bitbucket' | 'jenkins' | 'sonar';
 
-export type CredentialSource = 'file' | 'env' | 'none';
+/** Where one value was read from. */
+export type CredentialSource = 'env' | 'file';
 
 interface ServiceSpec {
     /** Name shown by `af auth status`. */
     label: string;
     /** Each value's variable names, the preferred one first, then fallbacks. */
     keys: Record<string, readonly string[]>;
-    /** The key whose presence in the file makes the file the service's source. */
-    tokenKey: string;
 }
 
 export const SERVICES: Record<ServiceName, ServiceSpec> = {
@@ -46,7 +53,6 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             email: ['ATLASSIAN_EMAIL', 'JIRA_EMAIL'],
             apiToken: ['ATLASSIAN_API_TOKEN', 'JIRA_API_TOKEN'],
         },
-        tokenKey: 'apiToken',
     },
     bitbucket: {
         label: 'Bitbucket Cloud',
@@ -54,7 +60,6 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             username: ['BITBUCKET_USERNAME', 'ATLASSIAN_EMAIL', 'JIRA_EMAIL'],
             apiToken: ['BITBUCKET_API_TOKEN', 'BITBUCKET_APP_PASSWORD'],
         },
-        tokenKey: 'apiToken',
     },
     jenkins: {
         label: 'Jenkins',
@@ -63,7 +68,6 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             user: ['JENKINS_USER'],
             apiToken: ['JENKINS_API_TOKEN'],
         },
-        tokenKey: 'apiToken',
     },
     sonar: {
         label: 'SonarQube',
@@ -71,7 +75,6 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             token: ['SONAR_TOKEN'],
             baseUrl: ['SONAR_BASE_URL'],
         },
-        tokenKey: 'token',
     },
 };
 
@@ -79,13 +82,12 @@ export const SERVICE_NAMES = Object.keys(SERVICES) as ServiceName[];
 
 export interface ResolvedCredentials {
     service: ServiceName;
-    source: CredentialSource;
     /** Values by key (`baseUrl`, `apiToken`, …); empty strings count as unset. */
     values: Record<string, string | undefined>;
     /** The variable name each value was read from, by key. */
     from: Record<string, string | undefined>;
-    /** The credentials file path, when the source is the file. */
-    filePath?: string;
+    /** Whether each value came from the environment or the credentials file, by key. */
+    sources: Record<string, CredentialSource | undefined>;
 }
 
 export interface CredentialsFile {
@@ -119,41 +121,69 @@ export function credentialsFilePath(): { path: string; explicit: boolean } {
     return { path: join(configHome, 'artifex', 'credentials.env'), explicit: false };
 }
 
+interface FileState {
+    file: CredentialsFile | null;
+    /** Why the default file could not be opened, when that is why it is not used. */
+    unreadable?: string;
+}
+
 // Keyed by path, so a test that points AF_CREDENTIALS_FILE elsewhere re-reads.
-const fileCache = new Map<string, CredentialsFile | null>();
+const fileCache = new Map<string, FileState>();
 
 /** Forget the files read so far (used by tests). */
 export function resetCredentialsCache(): void {
     fileCache.clear();
 }
 
-/**
- * Read the credentials file, or return null when there is none.
- * Throws CredentialsFileError when the file exists but is unsafe or unreadable,
- * or when AF_CREDENTIALS_FILE names a file that does not exist.
- */
-export function loadCredentialsFile(): CredentialsFile | null {
+function fileState(): FileState {
     const { path, explicit } = credentialsFilePath();
-    if (fileCache.has(path)) {
-        return fileCache.get(path) ?? null;
+    let state = fileCache.get(path);
+    if (!state) {
+        state = readCredentialsFile(path, explicit);
+        fileCache.set(path, state);
     }
-    const file = readCredentialsFile(path, explicit);
-    fileCache.set(path, file);
-    return file;
+    return state;
 }
 
-function readCredentialsFile(path: string, explicit: boolean): CredentialsFile | null {
+/**
+ * Read the credentials file, or return null when there is none to use: the
+ * default file does not exist, or this process may not open it.
+ * Throws CredentialsFileError when the file is unsafe (see the checks below),
+ * or when AF_CREDENTIALS_FILE names a file that is missing or cannot be opened.
+ */
+export function loadCredentialsFile(): CredentialsFile | null {
+    return fileState().file;
+}
+
+/**
+ * Why the default credentials file is not in use although something is in its
+ * place: the open error. Undefined when the file was read or does not exist.
+ */
+export function credentialsFileUnreadable(): string | undefined {
+    return fileState().unreadable;
+}
+
+function readCredentialsFile(path: string, explicit: boolean): FileState {
     let fd: number;
     try {
         // O_NONBLOCK so that a FIFO at the path cannot hang the command.
         fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') {
-            if (!explicit) return null;
+        const missing = code === 'ENOENT' || code === 'ENOTDIR';
+        if (explicit) {
             throw new CredentialsFileError(
-                `AF_CREDENTIALS_FILE is set to ${path}, which does not exist.`,
+                missing
+                    ? `AF_CREDENTIALS_FILE is set to ${path}, which does not exist.`
+                    : `Cannot read the credentials file ${path}: ${(err as Error).message}`,
             );
+        }
+        if (missing) return { file: null };
+        // The default path, and this process may not open it: a home directory
+        // of another user (a CI container), or a sandbox that hides the file.
+        // The environment still works, so this is not an error by itself.
+        if (code === 'EACCES' || code === 'EPERM') {
+            return { file: null, unreadable: (err as Error).message };
         }
         throw new CredentialsFileError(
             `Cannot read the credentials file ${path}: ${(err as Error).message}`,
@@ -181,29 +211,43 @@ function readCredentialsFile(path: string, explicit: boolean): CredentialsFile |
                 );
             }
         }
-        return { path, mode, values: parseEnvContent(readFileSync(fd, 'utf-8')) };
+        return { file: { path, mode, values: parseEnvContent(readFileSync(fd, 'utf-8')) } };
     } finally {
         closeSync(fd);
     }
 }
 
-function lookup(
-    spec: ServiceSpec,
-    get: (name: string) => string | undefined,
-): Pick<ResolvedCredentials, 'values' | 'from'> {
-    const values: Record<string, string | undefined> = {};
-    const from: Record<string, string | undefined> = {};
-    for (const [key, names] of Object.entries(spec.keys)) {
-        for (const name of names) {
-            const value = get(name);
-            if (value) {
-                values[key] = value;
-                from[key] = name;
-                break;
-            }
-        }
+/**
+ * True when `path` is the credentials file itself: the same path, a symlink to
+ * it, or a hard link to it. Commands that read a file the user names and send
+ * its contents somewhere (a `-file` flag, an attachment, an upload) use this to
+ * refuse it, so that af cannot be used to post its own credentials.
+ */
+export function isCredentialsFile(path: string): boolean {
+    const target = credentialsFilePath().path;
+    if (resolve(path) === resolve(target)) return true;
+    try {
+        const a = statSync(path, { bigint: true });
+        const b = statSync(target, { bigint: true });
+        // Some filesystems report no inode number; 0 identifies nothing.
+        if (a.ino !== 0n && a.dev === b.dev && a.ino === b.ino) return true;
+    } catch {
+        // One of the two does not exist or cannot be examined.
     }
-    return { values, from };
+    try {
+        return realpathSync(path) === realpathSync(target);
+    } catch {
+        return false;
+    }
+}
+
+/** Throws when `path` is the credentials file (see isCredentialsFile). */
+export function assertNotCredentialsFile(path: string): void {
+    if (isCredentialsFile(path)) {
+        throw new CredentialsFileError(
+            `Refusing to read ${path}: it is the af credentials file, and its contents would be sent to the service.`,
+        );
+    }
 }
 
 export interface ResolveOptions {
@@ -212,27 +256,35 @@ export interface ResolveOptions {
 }
 
 /**
- * Resolve one service's credentials. Throws CredentialsFileError when the
- * credentials file exists but cannot be used.
+ * Resolve one service's credentials. Each variable name is read from the
+ * environment, or else from the credentials file; a key's preferred name is
+ * tried in both before its fallback names are. Throws CredentialsFileError when
+ * the credentials file exists but is unsafe.
  */
 export function resolveCredentials(
     service: ServiceName,
     options: ResolveOptions = {},
 ): ResolvedCredentials {
-    const spec = SERVICES[service];
+    const env = options.env ?? process.env;
     const file = loadCredentialsFile();
 
-    if (file) {
-        const fromFile = lookup(spec, name => file.values.get(name));
-        if (fromFile.values[spec.tokenKey]) {
-            return { service, source: 'file', ...fromFile, filePath: file.path };
+    const values: Record<string, string | undefined> = {};
+    const from: Record<string, string | undefined> = {};
+    const sources: Record<string, CredentialSource | undefined> = {};
+
+    for (const [key, names] of Object.entries(SERVICES[service].keys)) {
+        for (const name of names) {
+            const fromEnv = env[name];
+            const value = fromEnv || file?.values.get(name);
+            if (value) {
+                values[key] = value;
+                from[key] = name;
+                sources[key] = fromEnv ? 'env' : 'file';
+                break;
+            }
         }
     }
-
-    const env = options.env ?? process.env;
-    const fromEnv = lookup(spec, name => env[name]);
-    const source = Object.keys(fromEnv.values).length > 0 ? 'env' : 'none';
-    return { service, source, ...fromEnv };
+    return { service, values, from, sources };
 }
 
 /**
@@ -248,20 +300,19 @@ export function peekCredential(service: ServiceName, key: string): string | unde
 }
 
 /**
- * The sentence a "not set" error adds: what the file holds when the service
- * came from it, or where to put the values otherwise.
+ * The sentence a "not set" error adds: where a value can be put, and why the
+ * credentials file was not read when it could not be opened.
  */
-export function missingCredentialHint(resolved: ResolvedCredentials, name: string): string {
-    if (resolved.source === 'file') {
-        const token = resolved.from[SERVICES[resolved.service].tokenKey];
-        return (
-            `The credentials file ${resolved.filePath} sets ${token} but not ${name}. ` +
-            "When the file holds a service's token, all of that service's values are read from " +
-            'the file, and the environment is ignored for it.'
-        );
+export function missingCredentialHint(): string {
+    const { path } = credentialsFilePath();
+    const hint =
+        'Set it in the environment, in a .env file in your project directory, ' +
+        `or in ${path} (chmod 600).`;
+    let unreadable: string | undefined;
+    try {
+        unreadable = credentialsFileUnreadable();
+    } catch {
+        // An unsafe file is reported by resolveCredentials, not here.
     }
-    return (
-        `Set it in the environment, in a .env file in your project directory, ` +
-        `or in ${credentialsFilePath().path} (chmod 600).`
-    );
+    return unreadable ? `${hint}\nThat file was not read: ${unreadable}` : hint;
 }

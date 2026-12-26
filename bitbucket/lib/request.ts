@@ -12,7 +12,7 @@
  *   - App password (legacy, being deprecated):
  *       https://bitbucket.org/account/settings/app-passwords/
  *
- * Configure in the per-user credentials file or the environment (see
+ * Configure in the environment or the per-user credentials file (see
  * utils/credentials.ts):
  *   BITBUCKET_USERNAME=<bitbucket username or workspace token label>
  *   BITBUCKET_API_TOKEN=<workspace API token / app password>
@@ -44,12 +44,6 @@ export function getBitbucketAuthHeader(): string {
     const username = resolved.values.username;
     const token = resolved.values.apiToken;
 
-    if (resolved.source === 'file' && !username) {
-        throw new Error(
-            `BITBUCKET_USERNAME is not set. ${missingCredentialHint(resolved, 'BITBUCKET_USERNAME')}`,
-        );
-    }
-
     if (!username || !token) {
         throw new Error(
             'Bitbucket credentials not set. Bitbucket Cloud requires a separate token from Jira/Confluence:\n' +
@@ -58,7 +52,7 @@ export function getBitbucketAuthHeader(): string {
                 'Generate a workspace API token in Bitbucket: ' +
                 'https://bitbucket.org/<workspace>/workspace/settings/api-tokens\n' +
                 'BITBUCKET_USERNAME falls back to ATLASSIAN_EMAIL/JIRA_EMAIL when unset.\n' +
-                missingCredentialHint(resolved, 'BITBUCKET_API_TOKEN'),
+                missingCredentialHint().replace(/^Set it/, 'Set them'),
         );
     }
 

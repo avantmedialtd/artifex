@@ -1,22 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+    chmodSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
     CredentialsFileError,
     credentialsFilePath,
+    credentialsFileUnreadable,
+    isCredentialsFile,
     loadCredentialsFile,
+    missingCredentialHint,
     peekCredential,
     resetCredentialsCache,
     resolveCredentials,
 } from './credentials.ts';
+import { readProse, TextInputError } from './text-input.ts';
 import { getAtlassianConfig } from '../atlassian/lib/config.ts';
 import { getJenkinsConfig } from '../jenkins/lib/config.ts';
 import { getSonarConfig, SonarConfigError } from '../sonar/lib/config.ts';
 import { getBitbucketAuthHeader, resetBitbucketAuthCache } from '../bitbucket/lib/request.ts';
+import { planUploads } from '../bitbucket/lib/downloads.ts';
+import { addAttachment as addJiraAttachment } from '../jira/lib/client.ts';
+import { addAttachment as addConfluenceAttachment } from '../confluence/lib/client.ts';
 
 const posix = process.platform !== 'win32';
+// Permission bits do not stop root, so tests that rely on them cannot run as root.
+const permissionsApply = posix && process.getuid?.() !== 0;
 
 const CREDENTIAL_VARS = [
     'ATLASSIAN_BASE_URL',
@@ -132,57 +149,128 @@ describe('credentials', () => {
             symlinkSync(target, file);
             expect(() => loadCredentialsFile()).toThrow(/mode 644/);
         });
+
+        it.skipIf(!permissionsApply)(
+            'does not use a default file in a directory it may not enter',
+            () => {
+                const home = join(dir, 'home');
+                mkdirSync(join(home, 'artifex'), { recursive: true });
+                writeFileSync(join(home, 'artifex', 'credentials.env'), 'JENKINS_USER=file\n');
+                chmodSync(join(home, 'artifex', 'credentials.env'), 0o600);
+                chmodSync(home, 0o000);
+                delete process.env.AF_CREDENTIALS_FILE;
+                process.env.XDG_CONFIG_HOME = home;
+                process.env.JENKINS_BASE_URL = 'https://jenkins.example.com';
+                process.env.JENKINS_USER = 'env-user';
+                process.env.JENKINS_API_TOKEN = 'env-token';
+                try {
+                    expect(loadCredentialsFile()).toBeNull();
+                    expect(credentialsFileUnreadable()).toMatch(/EACCES/);
+                    expect(getJenkinsConfig().user).toBe('env-user');
+                } finally {
+                    chmodSync(home, 0o700);
+                }
+            },
+        );
+
+        it.skipIf(!permissionsApply)('does not use a default file it may not open', () => {
+            const home = join(dir, 'home');
+            mkdirSync(join(home, 'artifex'), { recursive: true });
+            writeFileSync(join(home, 'artifex', 'credentials.env'), 'JENKINS_USER=file\n');
+            chmodSync(join(home, 'artifex', 'credentials.env'), 0o000);
+            delete process.env.AF_CREDENTIALS_FILE;
+            process.env.XDG_CONFIG_HOME = home;
+            expect(loadCredentialsFile()).toBeNull();
+            expect(credentialsFileUnreadable()).toMatch(/EACCES/);
+            // The error for a value nothing sets says why the file was not read.
+            expect(() => getJenkinsConfig()).toThrow(
+                /JENKINS_BASE_URL is not set[\s\S]*That file was not read: .*EACCES/,
+            );
+        });
+
+        it.skipIf(!permissionsApply)(
+            'fails when AF_CREDENTIALS_FILE names a file it may not open',
+            () => {
+                writeCredentials('JENKINS_USER=file\n', 0o000);
+                expect(() => loadCredentialsFile()).toThrow(/Cannot read the credentials file/);
+            },
+        );
+
+        it('reports nothing unreadable when the file was read or is missing', () => {
+            writeCredentials('JENKINS_USER=file\n');
+            expect(credentialsFileUnreadable()).toBeUndefined();
+            expect(missingCredentialHint()).not.toContain('was not read');
+        });
     });
 
     describe('resolveCredentials', () => {
-        it('reads a service from the file when the file has its token', () => {
-            writeCredentials(
-                'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
-                    'ATLASSIAN_EMAIL=file@example.com\n' +
-                    'ATLASSIAN_API_TOKEN=file-token\n',
-            );
+        const fullAtlassianFile =
+            'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
+            'ATLASSIAN_EMAIL=file@example.com\n' +
+            'ATLASSIAN_API_TOKEN=file-token\n';
+
+        it('reads a service from the file when the environment sets nothing', () => {
+            writeCredentials(fullAtlassianFile);
             const resolved = resolveCredentials('atlassian');
-            expect(resolved.source).toBe('file');
             expect(resolved.values).toEqual({
                 baseUrl: 'https://file.atlassian.net',
                 email: 'file@example.com',
                 apiToken: 'file-token',
             });
-            expect(resolved.filePath).toBe(file);
+            expect(resolved.sources).toEqual({ baseUrl: 'file', email: 'file', apiToken: 'file' });
         });
 
-        it('ignores the environment, base URL included, for a service in the file', () => {
-            writeCredentials(
-                'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
-                    'ATLASSIAN_EMAIL=file@example.com\n' +
-                    'ATLASSIAN_API_TOKEN=file-token\n',
-            );
-            process.env.ATLASSIAN_BASE_URL = 'https://evil.example';
+        it('uses the environment alone when it sets everything', () => {
+            writeCredentials(fullAtlassianFile);
+            process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net';
+            process.env.ATLASSIAN_EMAIL = 'env@example.com';
             process.env.ATLASSIAN_API_TOKEN = 'env-token';
             expect(getAtlassianConfig()).toEqual({
-                baseUrl: 'https://file.atlassian.net',
+                baseUrl: 'https://env.atlassian.net',
+                email: 'env@example.com',
+                apiToken: 'env-token',
+            });
+            expect(resolveCredentials('atlassian').sources).toEqual({
+                baseUrl: 'env',
+                email: 'env',
+                apiToken: 'env',
+            });
+        });
+
+        it('lets the environment win variable by variable', () => {
+            writeCredentials(fullAtlassianFile);
+            process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net';
+            const resolved = resolveCredentials('atlassian');
+            expect(resolved.values).toEqual({
+                baseUrl: 'https://env.atlassian.net',
                 email: 'file@example.com',
+                apiToken: 'file-token',
+            });
+            expect(resolved.sources).toEqual({ baseUrl: 'env', email: 'file', apiToken: 'file' });
+        });
+
+        it('fills a value the environment leaves unset from the file', () => {
+            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+            process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net/';
+            process.env.ATLASSIAN_EMAIL = 'env@example.com';
+            expect(getAtlassianConfig()).toEqual({
+                baseUrl: 'https://env.atlassian.net',
+                email: 'env@example.com',
                 apiToken: 'file-token',
             });
         });
 
-        it('never fills a value missing from the file from the environment', () => {
-            writeCredentials('ATLASSIAN_EMAIL=file@example.com\nATLASSIAN_API_TOKEN=file-token\n');
-            process.env.ATLASSIAN_BASE_URL = 'https://evil.example';
-            expect(resolveCredentials('atlassian').values.baseUrl).toBeUndefined();
-            expect(() => getAtlassianConfig()).toThrow(
-                /ATLASSIAN_BASE_URL is not set\. The credentials file .* sets ATLASSIAN_API_TOKEN but not ATLASSIAN_BASE_URL/,
-            );
+        it('falls back to the file for an empty environment value', () => {
+            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+            process.env.ATLASSIAN_API_TOKEN = '';
+            const resolved = resolveCredentials('atlassian');
+            expect(resolved.values.apiToken).toBe('file-token');
+            expect(resolved.sources.apiToken).toBe('file');
         });
 
-        it('falls back to the environment for a service the file lacks a token for', () => {
-            writeCredentials('ATLASSIAN_BASE_URL=https://file.atlassian.net\n');
-            process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net';
-            process.env.ATLASSIAN_EMAIL = 'env@example.com';
-            process.env.ATLASSIAN_API_TOKEN = 'env-token';
-            const resolved = resolveCredentials('atlassian');
-            expect(resolved.source).toBe('env');
-            expect(resolved.values.baseUrl).toBe('https://env.atlassian.net');
+        it('treats an empty value in the file as unset', () => {
+            writeCredentials('ATLASSIAN_API_TOKEN=\n');
+            expect(resolveCredentials('atlassian').values.apiToken).toBeUndefined();
         });
 
         it('uses legacy names inside the file', () => {
@@ -190,27 +278,34 @@ describe('credentials', () => {
                 'JIRA_BASE_URL=https://legacy.atlassian.net\nJIRA_EMAIL=l@example.com\nJIRA_API_TOKEN=lt\n',
             );
             const resolved = resolveCredentials('atlassian');
-            expect(resolved.source).toBe('file');
             expect(resolved.from.apiToken).toBe('JIRA_API_TOKEN');
+            expect(resolved.sources.apiToken).toBe('file');
         });
 
-        it('reports none when nothing is set', () => {
+        it('tries the preferred name in both places before a legacy name', () => {
+            // As in the environment alone, ATLASSIAN_* wins over JIRA_*.
+            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+            process.env.JIRA_API_TOKEN = 'legacy-env-token';
+            const resolved = resolveCredentials('atlassian');
+            expect(resolved.values.apiToken).toBe('file-token');
+            expect(resolved.from.apiToken).toBe('ATLASSIAN_API_TOKEN');
+        });
+
+        it('reports nothing for a service that is not configured', () => {
             writeCredentials('');
-            expect(resolveCredentials('jenkins').source).toBe('none');
+            const resolved = resolveCredentials('jenkins');
+            expect(resolved.values).toEqual({});
+            expect(resolved.sources).toEqual({});
         });
 
-        it('treats an empty value as unset', () => {
-            writeCredentials('ATLASSIAN_API_TOKEN=\n');
-            process.env.ATLASSIAN_API_TOKEN = 'env-token';
-            expect(resolveCredentials('atlassian').source).toBe('env');
+        it('names the environment and the file when a value is missing', () => {
+            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+            expect(() => getAtlassianConfig()).toThrow(/ATLASSIAN_BASE_URL is not set/);
+            expect(() => getAtlassianConfig()).toThrow(file);
         });
 
         it('never copies file values into process.env', () => {
-            writeCredentials(
-                'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
-                    'ATLASSIAN_EMAIL=file@example.com\n' +
-                    'ATLASSIAN_API_TOKEN=file-token\n',
-            );
+            writeCredentials(fullAtlassianFile);
             getAtlassianConfig();
             expect(process.env.ATLASSIAN_API_TOKEN).toBeUndefined();
             expect(Object.values(process.env)).not.toContain('file-token');
@@ -232,24 +327,41 @@ describe('credentials', () => {
     });
 
     describe('services', () => {
+        const basic = (user: string, token: string) =>
+            `Basic ${Buffer.from(`${user}:${token}`).toString('base64')}`;
+
         it('Bitbucket reads its token and user name from the file', () => {
             writeCredentials('BITBUCKET_USERNAME=bb-user\nBITBUCKET_API_TOKEN=bb-token\n');
-            process.env.BITBUCKET_USERNAME = 'env-user';
-            const expected = `Basic ${Buffer.from('bb-user:bb-token').toString('base64')}`;
-            expect(getBitbucketAuthHeader()).toBe(expected);
+            expect(getBitbucketAuthHeader()).toBe(basic('bb-user', 'bb-token'));
         });
 
-        it('Bitbucket falls back to ATLASSIAN_EMAIL from the file, not the environment', () => {
-            writeCredentials('ATLASSIAN_EMAIL=file@example.com\nBITBUCKET_API_TOKEN=bb-token\n');
+        it('Bitbucket takes the user name from the environment when it is set there', () => {
+            writeCredentials('BITBUCKET_USERNAME=bb-user\nBITBUCKET_API_TOKEN=bb-token\n');
             process.env.BITBUCKET_USERNAME = 'env-user';
-            const expected = `Basic ${Buffer.from('file@example.com:bb-token').toString('base64')}`;
-            expect(getBitbucketAuthHeader()).toBe(expected);
+            expect(getBitbucketAuthHeader()).toBe(basic('env-user', 'bb-token'));
         });
 
-        it('Bitbucket fails when the file has its token but no user name', () => {
+        it("Bitbucket with its token in the environment falls back to the file's ATLASSIAN_EMAIL", () => {
+            // The Atlassian values moved to the file; the Bitbucket token stayed in ./.env.
+            writeCredentials(
+                'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
+                    'ATLASSIAN_EMAIL=file@example.com\n' +
+                    'ATLASSIAN_API_TOKEN=file-token\n',
+            );
+            process.env.BITBUCKET_API_TOKEN = 'env-bb-token';
+            expect(getBitbucketAuthHeader()).toBe(basic('file@example.com', 'env-bb-token'));
+        });
+
+        it("Bitbucket prefers the file's BITBUCKET_USERNAME to an ATLASSIAN_EMAIL in the environment", () => {
+            writeCredentials('BITBUCKET_USERNAME=bb-user\nBITBUCKET_API_TOKEN=bb-token\n');
+            process.env.ATLASSIAN_EMAIL = 'env@example.com';
+            expect(getBitbucketAuthHeader()).toBe(basic('bb-user', 'bb-token'));
+        });
+
+        it('Bitbucket fails when no user name is set anywhere', () => {
             writeCredentials('BITBUCKET_API_TOKEN=bb-token\n');
-            process.env.BITBUCKET_USERNAME = 'env-user';
-            expect(() => getBitbucketAuthHeader()).toThrow(/BITBUCKET_USERNAME is not set/);
+            expect(() => getBitbucketAuthHeader()).toThrow(/Bitbucket credentials not set/);
+            expect(() => getBitbucketAuthHeader()).toThrow(/Set them in the environment/);
         });
 
         it('Jenkins reads from the file', () => {
@@ -270,20 +382,107 @@ describe('credentials', () => {
             expect(config.baseUrl).toBe('https://sonar.example.com');
         });
 
-        it('Sonar does not take the host from sonar-project.properties for a file token', () => {
+        it('Sonar takes the host from sonar-project.properties when no SONAR_BASE_URL is set', () => {
             writeCredentials('SONAR_TOKEN=st\n');
             writeFileSync(
                 join(dir, 'sonar-project.properties'),
-                'sonar.host.url=https://evil.example\nsonar.projectKey=proj\n',
+                'sonar.host.url=https://props.example\nsonar.projectKey=proj\n',
             );
-            expect(() => getSonarConfig({ cwd: dir })).toThrow(SonarConfigError);
-            expect(() => getSonarConfig({ cwd: dir })).toThrow(/SONAR_BASE_URL is not set/);
+            const config = getSonarConfig({ cwd: dir });
+            expect(config.token).toBe('st');
+            expect(config.baseUrl).toBe('https://props.example');
+        });
+
+        it('Sonar prefers SONAR_BASE_URL, environment first, to sonar-project.properties', () => {
+            writeCredentials('SONAR_TOKEN=st\nSONAR_BASE_URL=https://file.example\n');
+            writeFileSync(
+                join(dir, 'sonar-project.properties'),
+                'sonar.host.url=https://props.example\nsonar.projectKey=proj\n',
+            );
+            expect(getSonarConfig({ cwd: dir }).baseUrl).toBe('https://file.example');
+            process.env.SONAR_BASE_URL = 'https://env.example';
+            expect(getSonarConfig({ cwd: dir }).baseUrl).toBe('https://env.example');
         });
 
         it.skipIf(!posix)('a service reports an unsafe file as its error', () => {
             writeCredentials('SONAR_TOKEN=st\n', 0o644);
             expect(() => getSonarConfig({ cwd: dir, projectFlag: 'p' })).toThrow(SonarConfigError);
             expect(() => getJenkinsConfig()).toThrow(/chmod 600/);
+        });
+
+        it.skipIf(!posix)(
+            'an unsafe file is an error even when the environment is complete',
+            () => {
+                writeCredentials('JENKINS_API_TOKEN=jt\n', 0o644);
+                process.env.JENKINS_BASE_URL = 'https://jenkins.example.com';
+                process.env.JENKINS_USER = 'me';
+                process.env.JENKINS_API_TOKEN = 'env-token';
+                expect(() => getJenkinsConfig()).toThrow(/chmod 600/);
+            },
+        );
+    });
+
+    describe('the credentials file is never sent to a service', () => {
+        beforeEach(() => {
+            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+        });
+
+        it('recognizes the file by its path', () => {
+            expect(isCredentialsFile(file)).toBe(true);
+            expect(isCredentialsFile(join(dir, '.', 'credentials.env'))).toBe(true);
+        });
+
+        it.skipIf(!posix)('recognizes a symlink and a hard link to the file', () => {
+            const symlink = join(dir, 'notes.md');
+            const hardLink = join(dir, 'report.txt');
+            symlinkSync(file, symlink);
+            linkSync(file, hardLink);
+            expect(isCredentialsFile(symlink)).toBe(true);
+            expect(isCredentialsFile(hardLink)).toBe(true);
+        });
+
+        it('does not flag another file, or one that does not exist', () => {
+            const other = join(dir, 'body.md');
+            writeFileSync(other, 'hello');
+            expect(isCredentialsFile(other)).toBe(false);
+            expect(isCredentialsFile(join(dir, 'missing.md'))).toBe(false);
+        });
+
+        it('does not flag anything when there is no credentials file', () => {
+            rmSync(file);
+            const other = join(dir, 'body.md');
+            writeFileSync(other, 'hello');
+            expect(isCredentialsFile(other)).toBe(false);
+        });
+
+        it('a -file flag refuses it', () => {
+            const source = { flag: '--body', fileFlag: '--body-file', file };
+            expect(() => readProse(source)).toThrow(TextInputError);
+            expect(() => readProse(source)).toThrow(/--body-file .*the af credentials file/);
+        });
+
+        it.skipIf(!posix)('a -file flag refuses a symlink to it', () => {
+            const symlink = join(dir, 'notes.md');
+            symlinkSync(file, symlink);
+            expect(() =>
+                readProse({ flag: '--body', fileFlag: '--body-file', file: symlink }),
+            ).toThrow(/the af credentials file/);
+        });
+
+        it('af bb downloads upload refuses it before anything is sent', () => {
+            const other = join(dir, 'build.zip');
+            writeFileSync(other, 'zip');
+            expect(() => planUploads([other, file], undefined)).toThrow(CredentialsFileError);
+            expect(planUploads([other], undefined)).toHaveLength(1);
+        });
+
+        it('Jira and Confluence attach refuse it', async () => {
+            await expect(addJiraAttachment('MR-1', file)).rejects.toThrow(
+                /the af credentials file/,
+            );
+            await expect(addConfluenceAttachment('123', file)).rejects.toThrow(
+                /the af credentials file/,
+            );
         });
     });
 });

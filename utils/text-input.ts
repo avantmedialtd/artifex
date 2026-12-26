@@ -7,6 +7,7 @@
 
 import { readFileSync } from 'node:fs';
 import { isatty } from 'node:tty';
+import { isCredentialsFile } from './credentials.ts';
 
 /** The I/O the resolver needs, injectable so tests never touch real stdin. */
 export interface TextInputIo {
@@ -135,6 +136,12 @@ function readStdinText(fileFlag: string, io: TextInputIo): string {
 
 function readFileText(src: ProseSource, io: TextInputIo): string {
     const path = src.file as string;
+    // The text goes to a service, where others can read it.
+    if (isCredentialsFile(path)) {
+        throw new TextInputError(
+            `Refusing to read ${src.fileFlag} ${path}: it is the af credentials file`,
+        );
+    }
     try {
         return io.readFile(path);
     } catch (err) {

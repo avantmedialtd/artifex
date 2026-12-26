@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleAuth } from './auth.ts';
@@ -63,10 +63,12 @@ describe('af auth status', () => {
 
         expect(code).toBe(0);
         expect(out).toContain(file);
-        expect(out).toMatch(/Atlassian \(Jira, Confluence\): credentials file/);
-        expect(out).toMatch(/Bitbucket Cloud: environment/);
-        expect(out).toMatch(/BITBUCKET_USERNAME\s+set \(from ATLASSIAN_EMAIL\)/);
-        expect(out).toMatch(/Jenkins: not configured/);
+        expect(out).toMatch(/ATLASSIAN_BASE_URL\s+credentials file\n/);
+        // The environment wins for the one variable it sets.
+        expect(out).toMatch(/ATLASSIAN_EMAIL\s+environment\n/);
+        expect(out).toMatch(/ATLASSIAN_API_TOKEN\s+credentials file\n/);
+        expect(out).toMatch(/BITBUCKET_USERNAME\s+environment \(from ATLASSIAN_EMAIL\)/);
+        expect(out).toMatch(/BITBUCKET_API_TOKEN\s+environment\n/);
         expect(out).toMatch(/JENKINS_API_TOKEN\s+not set/);
         expect(out).not.toContain('secret-file-token');
         expect(out).not.toContain('secret-env-token');
@@ -80,9 +82,20 @@ describe('af auth status', () => {
         expect(code).toBe(0);
         const report = JSON.parse(out);
         expect(report.file).toEqual({ path: file, explicit: true, status: 'found', mode: '600' });
-        expect(report.services.jenkins.source).toBe('file');
-        expect(report.services.jenkins.keys.JENKINS_API_TOKEN).toEqual({ set: true });
+        process.env.JENKINS_USER = 'env-user';
+        process.env.JIRA_EMAIL = 'legacy@example.com';
+        const second = JSON.parse((await run(['--json'])).out);
+        expect(report.services.jenkins.keys.JENKINS_API_TOKEN).toEqual({
+            set: true,
+            source: 'file',
+        });
         expect(report.services.jenkins.keys.JENKINS_USER).toEqual({ set: false });
+        expect(second.services.jenkins.keys.JENKINS_USER).toEqual({ set: true, source: 'env' });
+        expect(second.services.atlassian.keys.ATLASSIAN_EMAIL).toEqual({
+            set: true,
+            source: 'env',
+            from: 'JIRA_EMAIL',
+        });
         expect(out).not.toContain('"jt"');
     });
 
@@ -100,6 +113,28 @@ describe('af auth status', () => {
         expect(code).toBe(0);
         expect(out).toContain('not found; using the environment');
     });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'reports a default file it may not open, and still exits 0',
+        async () => {
+            const home = join(dir, 'home');
+            mkdirSync(join(home, 'artifex'), { recursive: true });
+            writeFileSync(join(home, 'artifex', 'credentials.env'), 'JENKINS_USER=file\n');
+            chmodSync(join(home, 'artifex', 'credentials.env'), 0o000);
+            delete process.env.AF_CREDENTIALS_FILE;
+            process.env.XDG_CONFIG_HOME = home;
+            process.env.JENKINS_USER = 'env-user';
+
+            const { code, out } = await run(['status']);
+            expect(code).toBe(0);
+            expect(out).toContain('cannot be read; using the environment');
+            expect(out).toMatch(/JENKINS_USER\s+environment/);
+
+            const report = JSON.parse((await run(['--json'])).out);
+            expect(report.file.status).toBe('unreadable');
+            expect(report.file.error).toMatch(/EACCES/);
+        },
+    );
 
     it('rejects unknown options and subcommands', async () => {
         expect((await run(['status', '--jsn'])).code).toBe(1);

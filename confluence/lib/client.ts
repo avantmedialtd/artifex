@@ -11,6 +11,7 @@ import {
     getBaseUrl,
 } from '../../atlassian/lib/request.ts';
 import { textToAdf, adfToText, textToAdfKeepingMedia } from '../../atlassian/lib/adf.ts';
+import { assertNotCredentialsFile } from '../../utils/credentials.ts';
 import {
     hasMediaWithoutAlt,
     type MediaNames,
@@ -325,6 +326,7 @@ export async function addAttachment(
     const fs = await import('fs');
     const path = await import('path');
 
+    assertNotCredentialsFile(filePath);
     const fileBuffer = fs.readFileSync(filePath);
     const fileName = path.basename(filePath);
 

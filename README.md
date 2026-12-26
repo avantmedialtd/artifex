@@ -45,28 +45,59 @@ bun link
 
 ## Authentication & configuration
 
-Service commands read their credentials from a per-user credentials file, or else from environment variables. Export them in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically. The variable names below work in all three places.
+Service commands read each credential from an environment variable, or else from a per-user credentials file. Export the variables in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically. The variable names below work in all three places.
 
 ### Credentials file (recommended)
 
-Put the variables in `~/.config/artifex/credentials.env` (or `$XDG_CONFIG_HOME/artifex/credentials.env`, or any path in `AF_CREDENTIALS_FILE`) and make it readable by you only:
+Put the variables in `~/.config/artifex/credentials.env` (or `$XDG_CONFIG_HOME/artifex/credentials.env`, or any path in `AF_CREDENTIALS_FILE`). Restrict the file before you write a token to it:
 
 ```bash
 mkdir -p ~/.config/artifex
+touch ~/.config/artifex/credentials.env
+chmod 600 ~/.config/artifex/credentials.env
 cat > ~/.config/artifex/credentials.env <<'AF_CREDENTIALS'
 ATLASSIAN_BASE_URL=https://your-domain.atlassian.net
 ATLASSIAN_EMAIL=you@example.com
 ATLASSIAN_API_TOKEN=your-api-token
 AF_CREDENTIALS
-chmod 600 ~/.config/artifex/credentials.env
-af auth status   # where each service's credentials come from; never prints a value
+af auth status   # where each variable comes from; never prints a value
 ```
 
-- **Values stay inside af.** They are never copied into the environment, so `env`, `printenv` and the commands af runs (such as the `af stop-hook` command) never see them.
-- **Each service comes from one place.** When the file holds a service's token (`ATLASSIAN_API_TOKEN`, `BITBUCKET_API_TOKEN`, `JENKINS_API_TOKEN` or `SONAR_TOKEN`, or a legacy name), all of that service's values are read from the file, and the environment and `./.env` are ignored for it. A token from the file is therefore only ever sent to the base URL written next to it. For SonarQube that means `SONAR_BASE_URL` must be in the file too; `sonar.host.url` is not used. A service the file does not mention is read from the environment as before.
-- **Like ssh, af refuses a file that other users can read or write, or that you do not own**, and names the `chmod 600` fix. These checks apply on macOS and Linux; on Windows the file is protected by your user profile's access control lists.
+- **The environment wins.** A variable set in the environment or in `./.env` is used as before, and the file supplies the variables the environment leaves unset. The file works like a `.env` that every directory shares, so a project can still set one value of its own (say `ATLASSIAN_BASE_URL`) in its `.env`. `af auth status` shows which of the two each variable comes from.
+- **File values stay inside af.** They are never copied into the environment, so `env`, `printenv` and the commands af runs (such as the `af stop-hook` command) never see them.
+- **Like ssh, af refuses a file that other users can read or write, or that you do not own**, and names the `chmod 600` fix. These checks apply on macOS and Linux; on Windows the file is protected by your user profile's access control lists. A default file that af is not allowed to open (in a CI container that runs with another user's home directory, for example) is skipped, and `af auth status` says so.
+- **af never sends the file to a service.** The `-file` flags, `af jira attach`, `af confluence attach` and `af bb downloads upload` refuse the credentials file, also through a symbolic or hard link.
+- **The file does not tie a token to a site.** Because the environment wins, a `.env` in a directory you did not write can set a base URL, and proxy variables such as `HTTPS_PROXY` apply as usual. In an untrusted checkout, a token from the file is as exposed to that as a token in your shell's environment.
 
-**Using af from an AI coding agent.** The file keeps tokens out of the environment an agent can dump, but the agent runs as you, so stop its own tools from reading the file. In Claude Code, for example, deny `Read(~/.config/artifex/**)` and `Edit(~/.config/artifex/**)`, and enable the Bash sandbox, which applies those rules to shell commands too. List `af` under the sandbox's `excludedCommands` so that af itself can still read the file. Also install af from npm rather than linking a checkout the agent can edit, since an agent that can change af's code can change what it prints.
+**Using af from an AI coding agent.** The file keeps tokens out of the environment and out of the project directory, where an agent's shell could read them with `env` or `cat .env`. The agent still runs as you, so also stop its own tools from reading the file. In Claude Code, for example:
+
+```json
+{
+    "permissions": {
+        "deny": ["Read(~/.config/artifex/**)", "Edit(~/.config/artifex/**)"]
+    },
+    "sandbox": {
+        "enabled": true,
+        "allowUnsandboxedCommands": false,
+        "excludedCommands": [
+            "af auth *",
+            "af jira *",
+            "af confluence *",
+            "af bb *",
+            "af bitbucket *",
+            "af jenkins *",
+            "af sonar *"
+        ]
+    }
+}
+```
+
+- The deny rules stop Claude's file tools, and the sandbox enforces them for shell commands. The excluded commands run outside the sandbox, which is how af itself can still read the file.
+- Exclude only the service commands, not `af *`: `af stop-hook` runs the command from `af.json`, and an excluded command runs without the sandbox's limits.
+- Claude Code keeps a call with a heredoc or a redirection in the sandbox even when it matches an entry. There af cannot open the file and says so in its error; write the text to a file and pass `--body-file <path>` instead of `--body-file - <<'AF_BODY'`.
+- Install af from npm rather than linking a checkout the agent can edit, since an agent that can change af's code can change what it does with the tokens.
+
+This narrows what an agent can reach. It is not a hard boundary: anything that can run arbitrary programs as you, outside a sandbox, can read the file.
 
 ### Atlassian (Jira + Confluence)
 

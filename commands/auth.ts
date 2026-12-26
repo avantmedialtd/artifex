@@ -1,9 +1,9 @@
 /**
  * `af auth status` — where each service's credentials come from.
  *
- * Shows the credentials file in use and, per service, whether its values come
- * from that file, from the environment, or nowhere, and which variables are
- * set. It never prints a value. See utils/credentials.ts.
+ * Shows the credentials file in use and, per service, whether each variable
+ * comes from the environment, from that file, or is not set. It never prints a
+ * value. See utils/credentials.ts.
  */
 
 import { checkStrictArgs, splitOptionToken } from '../utils/cli-args.ts';
@@ -12,6 +12,7 @@ import {
     SERVICE_NAMES,
     SERVICES,
     credentialsFilePath,
+    credentialsFileUnreadable,
     loadCredentialsFile,
     resolveCredentials,
     type CredentialSource,
@@ -24,28 +25,29 @@ export function showAuthHelp(): void {
 USAGE:
   af auth status [--json]
 
-Credentials are read from a per-user file, or else from the environment:
+Each variable is read from the environment (including ./.env), or else from
+a per-user credentials file:
   $AF_CREDENTIALS_FILE, else $XDG_CONFIG_HOME/artifex/credentials.env,
   else ~/.config/artifex/credentials.env
 
+A variable set in the environment wins over the same variable in the file.
 The file uses the same KEY=value names as the environment, must be owned by
 you and readable by you only (chmod 600; not checked on Windows), and its
-values never reach the
-environment of af or of the commands it runs. When it holds a service's
-token, all of that service's values come from the file.
+values never reach the environment of af or of the commands it runs.
 
-af auth status lists, per service, the source and which variables are set.
+af auth status lists, per service, where each variable comes from.
 It never prints a value.`);
 }
 
 const SOURCE_LABEL: Record<CredentialSource, string> = {
-    file: 'credentials file',
     env: 'environment',
-    none: 'not configured',
+    file: 'credentials file',
 };
 
 interface KeyStatus {
     set: boolean;
+    /** Where the value was read, when it is set. */
+    source?: CredentialSource;
     /** The variable the value was read from, when it is a fallback name. */
     from?: string;
 }
@@ -54,14 +56,16 @@ interface StatusReport {
     file: {
         path: string;
         explicit: boolean;
-        status: 'found' | 'missing' | 'error';
+        /**
+         * `unreadable`: the default file could not be opened, so only the
+         * environment is used. `error`: the file is unsafe, or
+         * AF_CREDENTIALS_FILE names one that cannot be read.
+         */
+        status: 'found' | 'missing' | 'unreadable' | 'error';
         mode?: string;
         error?: string;
     };
-    services: Record<
-        string,
-        { label: string; source: CredentialSource; keys: Record<string, KeyStatus> }
-    >;
+    services: Record<string, { label: string; keys: Record<string, KeyStatus> }>;
 }
 
 export async function handleAuth(args: string[]): Promise<number> {
@@ -120,12 +124,16 @@ function buildReport(): StatusReport {
 
     try {
         const file = loadCredentialsFile();
+        const unreadable = credentialsFileUnreadable();
         if (file) {
             report.file.status = 'found';
             // Windows has no meaningful permission bits, so no mode is shown there.
             if (process.platform !== 'win32') {
                 report.file.mode = file.mode.toString(8).padStart(3, '0');
             }
+        } else if (unreadable) {
+            report.file.status = 'unreadable';
+            report.file.error = unreadable;
         }
     } catch (err) {
         if (!(err instanceof CredentialsFileError)) throw err;
@@ -141,9 +149,16 @@ function buildReport(): StatusReport {
         const keys: Record<string, KeyStatus> = {};
         for (const [key, names] of Object.entries(spec.keys)) {
             const from = resolved.from[key];
-            keys[names[0]] = from && from !== names[0] ? { set: true, from } : { set: !!from };
+            const source = resolved.sources[key];
+            if (!from || !source) {
+                keys[names[0]] = { set: false };
+            } else if (from === names[0]) {
+                keys[names[0]] = { set: true, source };
+            } else {
+                keys[names[0]] = { set: true, source, from };
+            }
         }
-        report.services[service] = { label: spec.label, source: resolved.source, keys };
+        report.services[service] = { label: spec.label, keys };
     }
     return report;
 }
@@ -158,6 +173,9 @@ function printReport(report: StatusReport): void {
         console.log(`  File: ${file.path}${origin}${mode}`);
     } else if (file.status === 'missing') {
         console.log(`  File: ${file.path}${origin} (not found; using the environment)`);
+    } else if (file.status === 'unreadable') {
+        console.log(`  File: ${file.path}${origin} (cannot be read; using the environment)`);
+        console.log(`        ${file.error}`);
     } else {
         console.log(`  File: ${file.path}${origin}`);
         error(file.error ?? 'The credentials file cannot be used.');
@@ -165,14 +183,14 @@ function printReport(report: StatusReport): void {
     }
 
     for (const service of Object.values(report.services)) {
-        section(`${service.label}: ${SOURCE_LABEL[service.source]}`);
+        section(service.label);
         const width = Math.max(...Object.keys(service.keys).map(name => name.length));
         for (const [name, status] of Object.entries(service.keys)) {
-            const state = status.set
-                ? status.from
-                    ? `set (from ${status.from})`
-                    : 'set'
-                : 'not set';
+            let state = 'not set';
+            if (status.set && status.source) {
+                state = SOURCE_LABEL[status.source];
+                if (status.from) state += ` (from ${status.from})`;
+            }
             console.log(`  ${name.padEnd(width)}  ${state}`);
         }
     }

@@ -4,6 +4,7 @@ import {
     getBaseUrl as getSharedBaseUrl,
 } from '../../atlassian/lib/request.ts';
 import { textToAdf, adfToText } from '../../atlassian/lib/adf.ts';
+import { assertNotCredentialsFile } from '../../utils/credentials.ts';
 import type {
     JiraIssue,
     JiraSearchResult,
@@ -826,6 +827,7 @@ export async function addAttachment(issueKey: string, filePath: string): Promise
     const fs = await import('fs');
     const path = await import('path');
 
+    assertNotCredentialsFile(filePath);
     const fileBuffer = fs.readFileSync(filePath);
     const fileName = path.basename(filePath);
 
