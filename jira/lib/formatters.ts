@@ -14,6 +14,7 @@ import type {
     JiraAttachment,
 } from './types.ts';
 import { adfToText } from './client.ts';
+import { peekCredential } from '../../utils/credentials.ts';
 import { link } from '../../utils/output.ts';
 import { formatBytes } from '../../utils/format-bytes.ts';
 import type { CustomFieldDef } from './fields/codec-types.ts';
@@ -22,7 +23,7 @@ import { fieldTypeLabel, type RequestType, type RequestTypeField } from './servi
 
 // Jira URL helpers - supports ATLASSIAN_BASE_URL with JIRA_BASE_URL fallback
 function getBaseUrl(): string {
-    return (process.env.ATLASSIAN_BASE_URL || process.env.JIRA_BASE_URL)?.replace(/\/$/, '') ?? '';
+    return peekCredential('atlassian', 'baseUrl')?.replace(/\/$/, '') ?? '';
 }
 
 export function issueLink(issueKey: string): string {

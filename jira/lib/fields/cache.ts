@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { resolveCredentials } from '../../../utils/credentials.ts';
 
 function resolveHome(): string {
     return process.env.HOME || process.env.USERPROFILE || homedir();
@@ -10,7 +11,7 @@ export const FIELDS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 export const CREATEMETA_CACHE_TTL_MS = 60 * 60 * 1000;
 
 export function instanceSlug(): string {
-    const base = process.env.ATLASSIAN_BASE_URL || process.env.JIRA_BASE_URL;
+    const base = resolveCredentials('atlassian').values.baseUrl;
     if (!base) {
         throw new Error(
             'ATLASSIAN_BASE_URL (or legacy JIRA_BASE_URL) must be set to resolve cache path',

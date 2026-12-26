@@ -4,6 +4,8 @@ export default defineConfig({
     test: {
         globals: true,
         environment: 'node',
+        // Keep tests away from the developer's real credentials file.
+        setupFiles: ['./test/setup.ts'],
         // Run tests sequentially to avoid spawn conflicts
         fileParallelism: false,
         coverage: {

@@ -12,6 +12,7 @@
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { compileNamePattern } from '../../atlassian/lib/download.ts';
+import { assertNotCredentialsFile } from '../../utils/credentials.ts';
 import type { BitbucketDownload } from './types.ts';
 
 /** A download name on one line: control characters show as `_`. Names are untrusted. */
@@ -78,7 +79,7 @@ export interface PlannedUpload {
 
 /**
  * Checks the files of an `upload` call and names them. Each path must be a
- * regular file. A file is stored under its base name, or under `as` when one
+ * regular file, and not the af credentials file. A file is stored under its base name, or under `as` when one
  * file is given. Two files that would get the same name are an error, because
  * the second would replace the first.
  */
@@ -102,6 +103,7 @@ export function planUploads(
             throw new Error(`File not found: ${path}`);
         }
         if (!info.isFile()) throw new Error(`Not a file: ${path}`);
+        assertNotCredentialsFile(path);
         return { path, name: as ?? basename(path), size: info.size };
     });
     const seen = new Map<string, string>();

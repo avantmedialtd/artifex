@@ -1,3 +1,4 @@
+import { handleAuth } from './commands/auth.ts';
 import { handleBitbucket } from './commands/bitbucket.ts';
 import { handleBunUpgrade } from './commands/bun.ts';
 import { handleChanges } from './commands/changes.ts';
@@ -103,6 +104,11 @@ export async function route(args: string[]): Promise<number> {
         // Pass true if any additional arguments were provided
         const hasArgs = args.length > 1;
         return await handleWatch(hasArgs);
+    }
+
+    // Route auth commands
+    if (command === 'auth') {
+        return await handleAuth(args.slice(1));
     }
 
     // Route jenkins commands

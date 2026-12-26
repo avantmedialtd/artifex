@@ -10,7 +10,7 @@ Every command is non-interactive, scriptable, and speaks structured JSON — whi
 
 - **One CLI, many services** — Jira, Confluence, Bitbucket, SonarQube and Jenkins behind a single `af` command with consistent verbs (`get` / `list` / `search` / `create` / `update`).
 - **Agent-friendly by design** — non-interactive, deterministic, and `--json` on most commands, so an AI agent can parse output and chain calls instead of clicking through web UIs.
-- **One auth surface** — credentials come from environment variables (or a `.env` file); no per-command login dance.
+- **One auth surface** — credentials come from a per-user `chmod 600` file that stays out of the environment, or from environment variables (or a `.env` file); no per-command login dance.
 - **Fast** — runs TypeScript directly via the bundled [Bun](https://bun.sh) runtime, no build step.
 - **Workflow-aware** — first-class support for the OpenSpec change workflow plus git worktree and release automation helpers.
 
@@ -45,7 +45,60 @@ bun link
 
 ## Authentication & configuration
 
-Service commands read their credentials from environment variables. Export them in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically.
+Service commands read each credential from an environment variable, or else from a per-user credentials file. Export the variables in your shell or drop them in a `.env` file in your project directory — Bun loads `.env` automatically. The variable names below work in all three places.
+
+### Credentials file (recommended)
+
+Put the variables in `~/.config/artifex/credentials.env` (or `$XDG_CONFIG_HOME/artifex/credentials.env`, or any path in `AF_CREDENTIALS_FILE`). Restrict the file before you write a token to it:
+
+```bash
+mkdir -p ~/.config/artifex
+touch ~/.config/artifex/credentials.env
+chmod 600 ~/.config/artifex/credentials.env
+cat > ~/.config/artifex/credentials.env <<'AF_CREDENTIALS'
+ATLASSIAN_BASE_URL=https://your-domain.atlassian.net
+ATLASSIAN_EMAIL=you@example.com
+ATLASSIAN_API_TOKEN=your-api-token
+AF_CREDENTIALS
+af auth status   # where each variable comes from; never prints a value
+```
+
+- **The environment wins.** A variable set in the environment or in `./.env` is used as before, and the file supplies the variables the environment leaves unset. The file works like a `.env` that every directory shares, so a project can still set values of its own in its `.env`. `af auth status` shows which of the two each variable comes from.
+- **A token from the file only goes to a base URL from the file.** A base URL from the environment or `./.env` next to a token from the file is refused before anything is sent, because whoever can set either could otherwise point af at their own host and receive the token. A project that uses another site sets both its base URL and its token (`ATLASSIAN_BASE_URL` and `ATLASSIAN_API_TOKEN`, `JENKINS_BASE_URL` and `JENKINS_API_TOKEN`, or `SONAR_BASE_URL` and `SONAR_TOKEN`). For SonarQube, a token from the file also needs `SONAR_BASE_URL` in the file: `sonar.host.url` in `sonar-project.properties` is only used with a token from the environment. Bitbucket Cloud's host is fixed, so its values mix freely. `af auth status` names a pairing that would be refused and exits 1.
+- **File values stay inside af.** They are never copied into the environment, so `env`, `printenv` and the commands af runs (such as the `af stop-hook` command) never see them.
+- **Like ssh, af refuses a file that other users can read or write, or that you do not own**, and names the `chmod 600` fix. These checks apply on macOS and Linux; on Windows the file is protected by your user profile's access control lists. A default file that af is not allowed to open (in a CI container that runs with another user's home directory, for example) is skipped, and `af auth status` says so.
+- **af never sends the file to a service.** The `-file` flags, `af jira attach`, `af confluence attach` and `af bb downloads upload` refuse the credentials file, also through a symbolic or hard link.
+- **Proxy variables still apply.** Variables such as `HTTPS_PROXY` are honored as usual, so an environment you do not control can still route af's requests through a proxy of its choosing. Over HTTPS the proxy does not see the token unless the TLS settings in that environment also trust it.
+
+**Using af from an AI coding agent.** The file keeps tokens out of the environment and out of the project directory, where an agent's shell could read them with `env` or `cat .env`. The agent still runs as you, so also stop its own tools from reading the file. In Claude Code, for example:
+
+```json
+{
+    "permissions": {
+        "deny": ["Read(~/.config/artifex/**)", "Edit(~/.config/artifex/**)"]
+    },
+    "sandbox": {
+        "enabled": true,
+        "allowUnsandboxedCommands": false,
+        "excludedCommands": [
+            "af auth *",
+            "af jira *",
+            "af confluence *",
+            "af bb *",
+            "af bitbucket *",
+            "af jenkins *",
+            "af sonar *"
+        ]
+    }
+}
+```
+
+- The deny rules stop Claude's file tools, and the sandbox enforces them for shell commands. The excluded commands run outside the sandbox, which is how af itself can still read the file.
+- Exclude only the service commands, not `af *`: `af stop-hook` runs the command from `af.json`, and an excluded command runs without the sandbox's limits.
+- Claude Code keeps a call with a heredoc or a redirection in the sandbox even when it matches an entry. There af cannot open the file and says so in its error; write the text to a file and pass `--body-file <path>` instead of `--body-file - <<'AF_BODY'`.
+- Install af from npm rather than linking a checkout the agent can edit, since an agent that can change af's code can change what it does with the tokens.
+
+This narrows what an agent can reach. It is not a hard boundary: anything that can run arbitrary programs as you, outside a sandbox, can read the file.
 
 ### Atlassian (Jira + Confluence)
 

@@ -10,12 +10,13 @@ import type {
 import { adfToText } from '../../atlassian/lib/adf.ts';
 import type { MediaNames } from '../../atlassian/lib/adf-media.ts';
 import type { AdfDocument } from '../../atlassian/lib/adf-types.ts';
+import { peekCredential } from '../../utils/credentials.ts';
 import { link } from '../../utils/output.ts';
 import { formatBytes } from '../../utils/format-bytes.ts';
 
 // Confluence URL helpers
 function getBaseUrl(): string {
-    return (process.env.ATLASSIAN_BASE_URL || process.env.JIRA_BASE_URL)?.replace(/\/$/, '') ?? '';
+    return peekCredential('atlassian', 'baseUrl')?.replace(/\/$/, '') ?? '';
 }
 
 export function pageLink(pageId: string, title: string, webui?: string): string {

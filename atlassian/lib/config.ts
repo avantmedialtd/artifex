@@ -1,9 +1,16 @@
 /**
  * Shared Atlassian configuration module.
  *
- * Reads credentials from environment variables with ATLASSIAN_* preferred
- * and JIRA_* as legacy fallback. Used by both Jira and Confluence clients.
+ * Reads credentials from the environment, or else from the per-user
+ * credentials file (see utils/credentials.ts), with ATLASSIAN_* preferred and
+ * JIRA_* as legacy fallback. Used by both Jira and Confluence clients.
  */
+
+import {
+    missingCredentialHint,
+    resolveCredentials,
+    type ResolvedCredentials,
+} from '../../utils/credentials.ts';
 
 export interface AtlassianConfig {
     baseUrl: string;
@@ -12,19 +19,24 @@ export interface AtlassianConfig {
 }
 
 /**
- * Get an environment variable with fallback to legacy name.
+ * Get one value with fallback to its legacy name.
  * Throws a descriptive error if neither is set.
  */
-function getEnvVar(name: string, legacyName: string): string {
-    const value = process.env[name] || process.env[legacyName];
+function requireValue(
+    resolved: ResolvedCredentials,
+    key: string,
+    name: string,
+    legacyName: string,
+): string {
+    const value = resolved.values[key];
     if (!value) {
         throw new Error(
-            `${name} is not set. ` +
-                'Create a .env file in your project directory with:\n' +
+            `${name} is not set. ${missingCredentialHint(resolved, key)}\n` +
+                'The variables are:\n' +
                 '  ATLASSIAN_BASE_URL=https://your-domain.atlassian.net\n' +
                 '  ATLASSIAN_EMAIL=your-email@example.com\n' +
                 '  ATLASSIAN_API_TOKEN=your-api-token\n\n' +
-                'Legacy variables are also supported:\n' +
+                `Legacy variables are also supported (${legacyName} for ${name}):\n` +
                 '  JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN',
         );
     }
@@ -32,13 +44,17 @@ function getEnvVar(name: string, legacyName: string): string {
 }
 
 /**
- * Get Atlassian configuration from environment variables.
+ * Get Atlassian configuration from the environment or the credentials file.
  * Prefers ATLASSIAN_* variables, falls back to JIRA_* for backward compatibility.
  */
 export function getAtlassianConfig(): AtlassianConfig {
+    const resolved = resolveCredentials('atlassian');
     return {
-        baseUrl: getEnvVar('ATLASSIAN_BASE_URL', 'JIRA_BASE_URL').replace(/\/$/, ''),
-        email: getEnvVar('ATLASSIAN_EMAIL', 'JIRA_EMAIL'),
-        apiToken: getEnvVar('ATLASSIAN_API_TOKEN', 'JIRA_API_TOKEN'),
+        baseUrl: requireValue(resolved, 'baseUrl', 'ATLASSIAN_BASE_URL', 'JIRA_BASE_URL').replace(
+            /\/$/,
+            '',
+        ),
+        email: requireValue(resolved, 'email', 'ATLASSIAN_EMAIL', 'JIRA_EMAIL'),
+        apiToken: requireValue(resolved, 'apiToken', 'ATLASSIAN_API_TOKEN', 'JIRA_API_TOKEN'),
     };
 }
