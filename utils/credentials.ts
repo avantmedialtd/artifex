@@ -29,7 +29,7 @@ import {
     realpathSync,
     statSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseEnvContent } from './env.ts';
 
@@ -218,13 +218,39 @@ function readCredentialsFile(path: string, explicit: boolean): FileState {
 }
 
 /**
- * True when `path` is the credentials file itself: the same path, a symlink to
- * it, or a hard link to it. Commands that read a file the user names and send
- * its contents somewhere (a `-file` flag, an attachment, an upload) use this to
- * refuse it, so that af cannot be used to post its own credentials.
+ * Every place a credentials file can be: the one in use, and the default
+ * locations that AF_CREDENTIALS_FILE, XDG_CONFIG_HOME or HOME would otherwise
+ * hide. Whoever starts af chooses those variables, so the guard below must not
+ * depend on them: the home directory is also taken from the user database.
+ */
+export function credentialsFileLocations(): string[] {
+    const paths = new Set<string>([credentialsFilePath().path]);
+    const xdg = process.env.XDG_CONFIG_HOME;
+    if (xdg && isAbsolute(xdg)) paths.add(join(xdg, 'artifex', 'credentials.env'));
+    const homes = [homedir()];
+    try {
+        homes.push(userInfo().homedir);
+    } catch {
+        // No entry for this user (some containers); HOME is all there is.
+    }
+    for (const home of homes) {
+        if (home) paths.add(join(home, '.config', 'artifex', 'credentials.env'));
+    }
+    return [...paths];
+}
+
+/**
+ * True when `path` is a credentials file: the same path as one of the
+ * locations above, a symlink to it, or a hard link to it. Commands that read a
+ * file the user names and send its contents somewhere (a `-file` flag, an
+ * attachment, an upload) use this to refuse it, so that af cannot be used to
+ * post its own credentials.
  */
 export function isCredentialsFile(path: string): boolean {
-    const target = credentialsFilePath().path;
+    return credentialsFileLocations().some(target => isSameFile(path, target));
+}
+
+function isSameFile(path: string, target: string): boolean {
     if (resolve(path) === resolve(target)) return true;
     try {
         const a = statSync(path, { bigint: true });

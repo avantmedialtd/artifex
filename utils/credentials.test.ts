@@ -8,11 +8,12 @@ import {
     symlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
     CredentialsFileError,
+    credentialsFileLocations,
     credentialsFilePath,
     credentialsFileUnreadable,
     isCredentialsFile,
@@ -439,6 +440,35 @@ describe('credentials', () => {
             linkSync(file, hardLink);
             expect(isCredentialsFile(symlink)).toBe(true);
             expect(isCredentialsFile(hardLink)).toBe(true);
+        });
+
+        it('recognizes the default files while AF_CREDENTIALS_FILE points elsewhere', () => {
+            // Whoever runs af picks its environment, so an override must not
+            // make the real file look like any other file.
+            const xdg = join(dir, 'xdg');
+            const inXdg = join(xdg, 'artifex', 'credentials.env');
+            mkdirSync(join(xdg, 'artifex'), { recursive: true });
+            writeFileSync(inXdg, 'ATLASSIAN_API_TOKEN=real-token\n');
+            process.env.XDG_CONFIG_HOME = xdg;
+            // Compared as a path only: the developer's own file is never opened.
+            const inHome = join(homedir(), '.config', 'artifex', 'credentials.env');
+
+            expect(credentialsFilePath().path).toBe(file);
+            expect(isCredentialsFile(inXdg)).toBe(true);
+            expect(isCredentialsFile(inHome)).toBe(true);
+            expect(() =>
+                readProse({ flag: '--body', fileFlag: '--body-file', file: inXdg }),
+            ).toThrow(/the af credentials file/);
+
+            // And the home default while XDG_CONFIG_HOME alone points elsewhere.
+            delete process.env.AF_CREDENTIALS_FILE;
+            process.env.XDG_CONFIG_HOME = join(dir, 'empty');
+            expect(isCredentialsFile(inHome)).toBe(true);
+        });
+
+        it('lists the home directory of the user database, whatever HOME says', () => {
+            const fromDatabase = join(userInfo().homedir, '.config', 'artifex', 'credentials.env');
+            expect(credentialsFileLocations()).toContain(fromDatabase);
         });
 
         it('does not flag another file, or one that does not exist', () => {

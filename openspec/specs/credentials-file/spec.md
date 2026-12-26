@@ -141,7 +141,7 @@ The CLI SHALL resolve each variable from the environment (including `./.env`), a
 
 ### Requirement: The credentials file is never sent to a service
 
-A command that reads a file the user names and sends its contents to a service SHALL refuse the credentials file, whether it is named by its path, through a symbolic link or through a hard link. This covers the `-file` flags of the prose commands, `af jira attach`, `af confluence attach` and `af bb downloads upload`. The refusal SHALL happen before anything is sent.
+A command that reads a file the user names and sends its contents to a service SHALL refuse the credentials file, whether it is named by its path, through a symbolic link or through a hard link. The refusal SHALL cover the file in use and the files at the default locations (`$XDG_CONFIG_HOME/artifex/credentials.env` and `~/.config/artifex/credentials.env`), whatever `AF_CREDENTIALS_FILE` is set to. The home directory SHALL be taken from the user database as well as from `HOME`, so that changing `HOME` does not lift the refusal. This covers the `-file` flags of the prose commands, `af jira attach`, `af confluence attach` and `af bb downloads upload`. The refusal SHALL happen before anything is sent.
 
 #### Scenario: Body file names the credentials file
 
@@ -154,6 +154,12 @@ A command that reads a file the user names and sends its contents to a service S
 - **GIVEN** `notes.md` is a symbolic link to the credentials file
 - **WHEN** the user runs `af confluence attach 123 notes.md`
 - **THEN** the command fails with the same error
+
+#### Scenario: AF_CREDENTIALS_FILE points elsewhere
+
+- **GIVEN** `AF_CREDENTIALS_FILE` is set to another file
+- **WHEN** the user runs `af jira comment MR-4 --body-file ~/.config/artifex/credentials.env`
+- **THEN** the command still fails with the error saying the path is the af credentials file
 
 #### Scenario: Upload of several files
 
