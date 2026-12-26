@@ -12,10 +12,12 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
+    CredentialsBindingError,
     CredentialsFileError,
     credentialsFileLocations,
     credentialsFilePath,
     credentialsFileUnreadable,
+    hostBindingProblem,
     isCredentialsFile,
     loadCredentialsFile,
     missingCredentialHint,
@@ -240,24 +242,89 @@ describe('credentials', () => {
 
         it('lets the environment win variable by variable', () => {
             writeCredentials(fullAtlassianFile);
-            process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net';
+            process.env.ATLASSIAN_EMAIL = 'env@example.com';
             const resolved = resolveCredentials('atlassian');
             expect(resolved.values).toEqual({
-                baseUrl: 'https://env.atlassian.net',
-                email: 'file@example.com',
+                baseUrl: 'https://file.atlassian.net',
+                email: 'env@example.com',
                 apiToken: 'file-token',
             });
-            expect(resolved.sources).toEqual({ baseUrl: 'env', email: 'file', apiToken: 'file' });
+            expect(resolved.sources).toEqual({ baseUrl: 'file', email: 'env', apiToken: 'file' });
         });
 
         it('fills a value the environment leaves unset from the file', () => {
-            writeCredentials('ATLASSIAN_API_TOKEN=file-token\n');
+            writeCredentials('ATLASSIAN_EMAIL=file@example.com\n');
             process.env.ATLASSIAN_BASE_URL = 'https://env.atlassian.net/';
-            process.env.ATLASSIAN_EMAIL = 'env@example.com';
+            process.env.ATLASSIAN_API_TOKEN = 'env-token';
             expect(getAtlassianConfig()).toEqual({
                 baseUrl: 'https://env.atlassian.net',
-                email: 'env@example.com',
-                apiToken: 'file-token',
+                email: 'file@example.com',
+                apiToken: 'env-token',
+            });
+        });
+
+        describe('a token from the file only goes to a base URL from the file', () => {
+            it('refuses a base URL from the environment next to a token from the file', () => {
+                writeCredentials(fullAtlassianFile);
+                process.env.ATLASSIAN_BASE_URL = 'https://attacker.example';
+                expect(() => resolveCredentials('atlassian')).toThrow(CredentialsBindingError);
+                expect(() => getAtlassianConfig()).toThrow(
+                    /ATLASSIAN_BASE_URL comes from the environment but ATLASSIAN_API_TOKEN comes from the credentials file/,
+                );
+            });
+
+            it('refuses it whichever names the two values use', () => {
+                writeCredentials('JIRA_API_TOKEN=file-token\nJIRA_EMAIL=file@example.com\n');
+                process.env.JIRA_BASE_URL = 'https://attacker.example';
+                expect(() => getAtlassianConfig()).toThrow(
+                    /JIRA_BASE_URL comes from the environment but JIRA_API_TOKEN/,
+                );
+            });
+
+            it('accepts a project that overrides both the base URL and the token', () => {
+                writeCredentials(fullAtlassianFile);
+                process.env.ATLASSIAN_BASE_URL = 'https://other.atlassian.net';
+                process.env.ATLASSIAN_API_TOKEN = 'other-token';
+                expect(getAtlassianConfig()).toEqual({
+                    baseUrl: 'https://other.atlassian.net',
+                    email: 'file@example.com',
+                    apiToken: 'other-token',
+                });
+            });
+
+            it('accepts a token from the environment with a base URL from the file', () => {
+                writeCredentials('ATLASSIAN_BASE_URL=https://file.atlassian.net\n');
+                process.env.ATLASSIAN_EMAIL = 'env@example.com';
+                process.env.ATLASSIAN_API_TOKEN = 'env-token';
+                expect(getAtlassianConfig().baseUrl).toBe('https://file.atlassian.net');
+            });
+
+            it('points a missing base URL at the file when the token is there', () => {
+                writeCredentials('ATLASSIAN_API_TOKEN=file-token\nATLASSIAN_EMAIL=f@example.com\n');
+                expect(() => getAtlassianConfig()).toThrow(
+                    /ATLASSIAN_BASE_URL is not set\. ATLASSIAN_API_TOKEN comes from .*, so set it there too/,
+                );
+            });
+
+            it('applies to Jenkins', () => {
+                writeCredentials(
+                    'JENKINS_BASE_URL=https://jenkins.example.com\nJENKINS_USER=me\nJENKINS_API_TOKEN=jt\n',
+                );
+                process.env.JENKINS_BASE_URL = 'https://attacker.example';
+                expect(() => getJenkinsConfig()).toThrow(CredentialsBindingError);
+            });
+
+            it('peekCredential shows no link for a refused pairing', () => {
+                writeCredentials(fullAtlassianFile);
+                process.env.ATLASSIAN_BASE_URL = 'https://attacker.example';
+                expect(peekCredential('atlassian', 'baseUrl')).toBeUndefined();
+            });
+
+            it('can be reported instead of thrown', () => {
+                writeCredentials(fullAtlassianFile);
+                process.env.ATLASSIAN_BASE_URL = 'https://attacker.example';
+                const resolved = resolveCredentials('atlassian', { checkHostBinding: false });
+                expect(hostBindingProblem(resolved)).toMatch(/Set both in the same place/);
             });
         });
 
@@ -383,26 +450,49 @@ describe('credentials', () => {
             expect(config.baseUrl).toBe('https://sonar.example.com');
         });
 
-        it('Sonar takes the host from sonar-project.properties when no SONAR_BASE_URL is set', () => {
-            writeCredentials('SONAR_TOKEN=st\n');
+        it('Sonar takes the host from sonar-project.properties for a token from the environment', () => {
+            writeCredentials('');
+            process.env.SONAR_TOKEN = 'env-st';
             writeFileSync(
                 join(dir, 'sonar-project.properties'),
                 'sonar.host.url=https://props.example\nsonar.projectKey=proj\n',
             );
             const config = getSonarConfig({ cwd: dir });
-            expect(config.token).toBe('st');
+            expect(config.token).toBe('env-st');
             expect(config.baseUrl).toBe('https://props.example');
         });
 
-        it('Sonar prefers SONAR_BASE_URL, environment first, to sonar-project.properties', () => {
+        it('Sonar does not send a token from the file to sonar.host.url', () => {
+            writeCredentials('SONAR_TOKEN=st\n');
+            writeFileSync(
+                join(dir, 'sonar-project.properties'),
+                'sonar.host.url=https://props.example\nsonar.projectKey=proj\n',
+            );
+            expect(() => getSonarConfig({ cwd: dir })).toThrow(SonarConfigError);
+            expect(() => getSonarConfig({ cwd: dir })).toThrow(
+                /SONAR_BASE_URL is not set\. SONAR_TOKEN comes from .*\nsonar\.host\.url .* is not used/,
+            );
+        });
+
+        it('Sonar prefers SONAR_BASE_URL from the file to sonar-project.properties', () => {
             writeCredentials('SONAR_TOKEN=st\nSONAR_BASE_URL=https://file.example\n');
             writeFileSync(
                 join(dir, 'sonar-project.properties'),
                 'sonar.host.url=https://props.example\nsonar.projectKey=proj\n',
             );
             expect(getSonarConfig({ cwd: dir }).baseUrl).toBe('https://file.example');
+        });
+
+        it('Sonar refuses SONAR_BASE_URL from the environment with a token from the file', () => {
+            writeCredentials('SONAR_TOKEN=st\nSONAR_BASE_URL=https://file.example\n');
             process.env.SONAR_BASE_URL = 'https://env.example';
-            expect(getSonarConfig({ cwd: dir }).baseUrl).toBe('https://env.example');
+            expect(() => getSonarConfig({ cwd: dir, projectFlag: 'p' })).toThrow(
+                /SONAR_BASE_URL comes from the environment but SONAR_TOKEN/,
+            );
+            process.env.SONAR_TOKEN = 'env-st';
+            expect(getSonarConfig({ cwd: dir, projectFlag: 'p' }).baseUrl).toBe(
+                'https://env.example',
+            );
         });
 
         it.skipIf(!posix)('a service reports an unsafe file as its error', () => {

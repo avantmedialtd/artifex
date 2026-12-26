@@ -98,17 +98,16 @@ The CLI SHALL resolve each variable from the environment (including `./.env`), a
 #### Scenario: The environment overrides one variable
 
 - **GIVEN** the credentials file sets `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`
-- **AND** the environment sets `ATLASSIAN_BASE_URL=https://other.example`
+- **AND** the environment sets `ATLASSIAN_EMAIL=other@example.com`
 - **WHEN** a Jira command runs
-- **THEN** the request goes to `https://other.example`
-- **AND** it authenticates with the email and token from the file
+- **THEN** it authenticates as `other@example.com` with the token from the file, at the base URL from the file
 
 #### Scenario: The file fills in what the environment lacks
 
-- **GIVEN** the environment sets `ATLASSIAN_BASE_URL` and `ATLASSIAN_EMAIL`
-- **AND** the credentials file sets `ATLASSIAN_API_TOKEN`
+- **GIVEN** the environment sets `ATLASSIAN_BASE_URL` and `ATLASSIAN_API_TOKEN`
+- **AND** the credentials file sets `ATLASSIAN_EMAIL`
 - **WHEN** a Jira command runs
-- **THEN** it authenticates with the token from the file
+- **THEN** it authenticates with the email from the file
 
 #### Scenario: Bitbucket token in the environment, email in the file
 
@@ -126,11 +125,11 @@ The CLI SHALL resolve each variable from the environment (including `./.env`), a
 
 #### Scenario: Sonar host
 
-- **GIVEN** the credentials file sets `SONAR_TOKEN` but not `SONAR_BASE_URL`
-- **AND** the environment does not set `SONAR_BASE_URL`
+- **GIVEN** the environment sets `SONAR_TOKEN` but not `SONAR_BASE_URL`
+- **AND** neither does the credentials file
 - **AND** `sonar-project.properties` sets `sonar.host.url`
 - **WHEN** an `af sonar` command runs
-- **THEN** it uses the token from the file and the host from `sonar-project.properties`
+- **THEN** it uses the token from the environment and the host from `sonar-project.properties`
 
 #### Scenario: Value set nowhere
 
@@ -138,6 +137,47 @@ The CLI SHALL resolve each variable from the environment (including `./.env`), a
 - **WHEN** a Jira command runs
 - **THEN** it fails with an error that says `ATLASSIAN_BASE_URL` is not set
 - **AND** names the environment, `./.env` and the credentials file path as places to set it
+
+### Requirement: A token from the file only goes to a base URL from the file
+
+For a service whose base URL is configurable (Atlassian, Jenkins, SonarQube), the CLI SHALL refuse credentials whose token comes from the credentials file and whose base URL comes from the environment (including `./.env`), whichever variable names supply them, and SHALL send nothing. The error SHALL name both variables and say that they must be set in the same place. A token from the environment with a base URL from the file SHALL be accepted. For SonarQube, a token from the file SHALL require `SONAR_BASE_URL` from the file, and `sonar.host.url` from `sonar-project.properties` SHALL be used only with a token from the environment. Bitbucket Cloud, whose host is fixed, SHALL NOT be restricted.
+
+#### Scenario: Base URL from the environment, token from the file
+
+- **GIVEN** the credentials file sets `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`
+- **AND** the environment sets `ATLASSIAN_BASE_URL=https://other.example`
+- **WHEN** a Jira command runs
+- **THEN** it fails with an error saying `ATLASSIAN_BASE_URL` comes from the environment but `ATLASSIAN_API_TOKEN` from the credentials file
+- **AND** no request is sent
+
+#### Scenario: A project on another site
+
+- **GIVEN** the credentials file sets `ATLASSIAN_BASE_URL`, `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN`
+- **AND** the project's `./.env` sets `ATLASSIAN_BASE_URL` and `ATLASSIAN_API_TOKEN` for another site
+- **WHEN** a Jira command runs
+- **THEN** it uses the base URL and token from `./.env` and the email from the file
+
+#### Scenario: Token from the file, base URL set nowhere
+
+- **GIVEN** the credentials file sets `ATLASSIAN_API_TOKEN` and `ATLASSIAN_EMAIL` but not `ATLASSIAN_BASE_URL`
+- **AND** the environment does not set it either
+- **WHEN** a Jira command runs
+- **THEN** it fails with an error saying `ATLASSIAN_BASE_URL` is not set and must be set in the credentials file
+
+#### Scenario: Sonar token from the file and sonar.host.url
+
+- **GIVEN** the credentials file sets `SONAR_TOKEN` but not `SONAR_BASE_URL`
+- **AND** `sonar-project.properties` sets `sonar.host.url`
+- **WHEN** an `af sonar` command runs
+- **THEN** it fails with an error saying `SONAR_BASE_URL` is not set and `sonar.host.url` is not used with a token from the file
+
+#### Scenario: Status names a refused pairing
+
+- **GIVEN** the credentials file sets `ATLASSIAN_API_TOKEN`
+- **AND** the environment sets `ATLASSIAN_BASE_URL`
+- **WHEN** the user runs `af auth status`
+- **THEN** the Atlassian section names the refused pairing without printing either value
+- **AND** the exit code is 1
 
 ### Requirement: The credentials file is never sent to a service
 
@@ -169,7 +209,7 @@ A command that reads a file the user names and sends its contents to a service S
 
 ### Requirement: Credential status command
 
-The CLI SHALL provide `af auth status [--json]`, which shows the credentials file path and whether it was found, and for each variable of each service whether it comes from the environment, from the credentials file or is not set, naming the fallback variable a value came from. It SHALL NOT print any credential value. It SHALL exit 1 when the credentials file is unsafe or `AF_CREDENTIALS_FILE` names a file that cannot be read, and 0 otherwise, including when the default file is missing or cannot be opened.
+The CLI SHALL provide `af auth status [--json]`, which shows the credentials file path and whether it was found, and for each variable of each service whether it comes from the environment, from the credentials file or is not set, naming the fallback variable a value came from. It SHALL name, per service, a pairing that the service's commands would refuse (see the requirement on base URLs). It SHALL NOT print any credential value. It SHALL exit 1 when the credentials file is unsafe, `AF_CREDENTIALS_FILE` names a file that cannot be read, or a pairing would be refused, and 0 otherwise, including when the default file is missing or cannot be opened.
 
 #### Scenario: Status never prints values
 

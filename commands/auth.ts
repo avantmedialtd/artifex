@@ -13,6 +13,7 @@ import {
     SERVICES,
     credentialsFilePath,
     credentialsFileUnreadable,
+    hostBindingProblem,
     loadCredentialsFile,
     resolveCredentials,
     type CredentialSource,
@@ -30,13 +31,15 @@ a per-user credentials file:
   $AF_CREDENTIALS_FILE, else $XDG_CONFIG_HOME/artifex/credentials.env,
   else ~/.config/artifex/credentials.env
 
-A variable set in the environment wins over the same variable in the file.
+A variable set in the environment wins over the same variable in the file,
+except that a token from the file is only sent to a base URL from the file:
+a base URL from the environment next to a token from the file is refused.
 The file uses the same KEY=value names as the environment, must be owned by
 you and readable by you only (chmod 600; not checked on Windows), and its
 values never reach the environment of af or of the commands it runs.
 
-af auth status lists, per service, where each variable comes from.
-It never prints a value.`);
+af auth status lists, per service, where each variable comes from, and
+names a pairing that would be refused. It never prints a value.`);
 }
 
 const SOURCE_LABEL: Record<CredentialSource, string> = {
@@ -65,7 +68,15 @@ interface StatusReport {
         mode?: string;
         error?: string;
     };
-    services: Record<string, { label: string; keys: Record<string, KeyStatus> }>;
+    services: Record<
+        string,
+        {
+            label: string;
+            keys: Record<string, KeyStatus>;
+            /** Why the service's commands would refuse these credentials. */
+            problem?: string;
+        }
+    >;
 }
 
 export async function handleAuth(args: string[]): Promise<number> {
@@ -112,7 +123,8 @@ export async function handleAuth(args: string[]): Promise<number> {
     } else {
         printReport(report);
     }
-    return report.file.status === 'error' ? 1 : 0;
+    const refused = Object.values(report.services).some(service => service.problem);
+    return report.file.status === 'error' || refused ? 1 : 0;
 }
 
 function buildReport(): StatusReport {
@@ -145,7 +157,7 @@ function buildReport(): StatusReport {
 
     for (const service of SERVICE_NAMES) {
         const spec = SERVICES[service];
-        const resolved = resolveCredentials(service);
+        const resolved = resolveCredentials(service, { checkHostBinding: false });
         const keys: Record<string, KeyStatus> = {};
         for (const [key, names] of Object.entries(spec.keys)) {
             const from = resolved.from[key];
@@ -158,7 +170,10 @@ function buildReport(): StatusReport {
                 keys[names[0]] = { set: true, source, from };
             }
         }
-        report.services[service] = { label: spec.label, keys };
+        const problem = hostBindingProblem(resolved);
+        report.services[service] = problem
+            ? { label: spec.label, keys, problem }
+            : { label: spec.label, keys };
     }
     return report;
 }
@@ -193,5 +208,6 @@ function printReport(report: StatusReport): void {
             }
             console.log(`  ${name.padEnd(width)}  ${state}`);
         }
+        if (service.problem) error(`  ${service.problem}`);
     }
 }

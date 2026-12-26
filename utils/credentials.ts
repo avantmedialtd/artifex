@@ -15,6 +15,12 @@
  * `process.env`, so child processes and anything that dumps the environment
  * never see them.
  *
+ * One pairing is refused: a token from the file with a base URL from the
+ * environment. Whoever can set an environment variable, or write a project's
+ * `.env`, could otherwise point af at a host of their choosing and receive the
+ * token from the file in the Authorization header. A token from the file is
+ * therefore only sent to a base URL from the file (see hostBindingProblem).
+ *
  * Like ssh, the file is refused when other users can read or write it, or when
  * it is not owned by the current user. A default file that is missing, or that
  * this process is not allowed to open, is simply not used.
@@ -43,6 +49,12 @@ interface ServiceSpec {
     label: string;
     /** Each value's variable names, the preferred one first, then fallbacks. */
     keys: Record<string, readonly string[]>;
+    /**
+     * The token key and the key of the base URL it is sent to. A token from
+     * the credentials file must have its base URL from the file too. Absent
+     * for a service whose host is fixed in the code (Bitbucket Cloud).
+     */
+    binding?: { token: string; host: string };
 }
 
 export const SERVICES: Record<ServiceName, ServiceSpec> = {
@@ -53,6 +65,7 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             email: ['ATLASSIAN_EMAIL', 'JIRA_EMAIL'],
             apiToken: ['ATLASSIAN_API_TOKEN', 'JIRA_API_TOKEN'],
         },
+        binding: { token: 'apiToken', host: 'baseUrl' },
     },
     bitbucket: {
         label: 'Bitbucket Cloud',
@@ -68,6 +81,7 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             user: ['JENKINS_USER'],
             apiToken: ['JENKINS_API_TOKEN'],
         },
+        binding: { token: 'apiToken', host: 'baseUrl' },
     },
     sonar: {
         label: 'SonarQube',
@@ -75,6 +89,7 @@ export const SERVICES: Record<ServiceName, ServiceSpec> = {
             token: ['SONAR_TOKEN'],
             baseUrl: ['SONAR_BASE_URL'],
         },
+        binding: { token: 'token', host: 'baseUrl' },
     },
 };
 
@@ -95,6 +110,17 @@ export interface CredentialsFile {
     /** Permission bits, e.g. 0o600. */
     mode: number;
     values: Map<string, string>;
+}
+
+/**
+ * A token from the credentials file paired with a base URL from the
+ * environment (see hostBindingProblem). Nothing is sent.
+ */
+export class CredentialsBindingError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CredentialsBindingError';
+    }
 }
 
 /** A credentials file that exists but cannot be used. */
@@ -279,13 +305,19 @@ export function assertNotCredentialsFile(path: string): void {
 export interface ResolveOptions {
     /** Environment to read instead of `process.env` (for tests). */
     env?: NodeJS.ProcessEnv;
+    /**
+     * When false, a token from the file with a base URL from the environment
+     * is returned instead of throwing (`af auth status` reports it).
+     */
+    checkHostBinding?: boolean;
 }
 
 /**
  * Resolve one service's credentials. Each variable name is read from the
  * environment, or else from the credentials file; a key's preferred name is
  * tried in both before its fallback names are. Throws CredentialsFileError when
- * the credentials file exists but is unsafe.
+ * the credentials file exists but is unsafe, and CredentialsBindingError when a
+ * token from the file would go to a base URL from the environment.
  */
 export function resolveCredentials(
     service: ServiceName,
@@ -310,7 +342,41 @@ export function resolveCredentials(
             }
         }
     }
-    return { service, values, from, sources };
+    const resolved = { service, values, from, sources };
+    if (options.checkHostBinding !== false) {
+        const problem = hostBindingProblem(resolved);
+        if (problem) throw new CredentialsBindingError(problem);
+    }
+    return resolved;
+}
+
+/**
+ * Why this service's credentials must not be used, or undefined when they may:
+ * the token comes from the credentials file but its base URL from the
+ * environment. Then the environment, or a `.env` in an untrusted checkout,
+ * would decide where the token from the file is sent.
+ */
+export function hostBindingProblem(resolved: ResolvedCredentials): string | undefined {
+    const binding = SERVICES[resolved.service].binding;
+    if (!binding) return undefined;
+    if (resolved.sources[binding.token] !== 'file') return undefined;
+    if (resolved.sources[binding.host] !== 'env') return undefined;
+    return (
+        `${resolved.from[binding.host]} comes from the environment but ` +
+        `${resolved.from[binding.token]} comes from the credentials file ` +
+        `${credentialsFilePath().path}. af only sends a token from the credentials file ` +
+        'to a base URL from the same file, so that the environment or a .env file cannot ' +
+        'send it to another host. Set both in the same place.'
+    );
+}
+
+/**
+ * True when the service's token comes from the credentials file, so its base
+ * URL has to come from the file as well.
+ */
+export function tokenFromFile(resolved: ResolvedCredentials): boolean {
+    const binding = SERVICES[resolved.service].binding;
+    return !!binding && resolved.sources[binding.token] === 'file';
 }
 
 /**
@@ -327,10 +393,19 @@ export function peekCredential(service: ServiceName, key: string): string | unde
 
 /**
  * The sentence a "not set" error adds: where a value can be put, and why the
- * credentials file was not read when it could not be opened.
+ * credentials file was not read when it could not be opened. Given the resolved
+ * service and the missing key, a base URL that must sit next to a token from
+ * the file is pointed at the file alone.
  */
-export function missingCredentialHint(): string {
+export function missingCredentialHint(resolved?: ResolvedCredentials, key?: string): string {
     const { path } = credentialsFilePath();
+    const binding = resolved ? SERVICES[resolved.service].binding : undefined;
+    if (resolved && binding && key === binding.host && tokenFromFile(resolved)) {
+        return (
+            `${resolved.from[binding.token]} comes from ${path}, so set it there too: ` +
+            'af only sends a token from the credentials file to a base URL from the same file.'
+        );
+    }
     const hint =
         'Set it in the environment, in a .env file in your project directory, ' +
         `or in ${path} (chmod 600).`;

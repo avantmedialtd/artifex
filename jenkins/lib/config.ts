@@ -21,7 +21,7 @@ function requireValue(resolved: ResolvedCredentials, key: string, name: string):
     const value = resolved.values[key];
     if (!value) {
         throw new Error(
-            `${name} is not set. ${missingCredentialHint()}\n` +
+            `${name} is not set. ${missingCredentialHint(resolved, key)}\n` +
                 'The variables are:\n' +
                 '  JENKINS_BASE_URL=https://jenkins.example.com\n' +
                 '  JENKINS_USER=your-username\n' +

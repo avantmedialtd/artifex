@@ -136,6 +136,30 @@ describe('af auth status', () => {
         },
     );
 
+    it('names a pairing that would be refused, exits 1, and prints no values', async () => {
+        writeCredentials(
+            'ATLASSIAN_BASE_URL=https://file.atlassian.net\n' +
+                'ATLASSIAN_EMAIL=file@example.com\n' +
+                'ATLASSIAN_API_TOKEN=secret-file-token\n',
+        );
+        process.env.ATLASSIAN_BASE_URL = 'https://attacker.example';
+
+        const { code, out, err } = await run(['status']);
+        expect(code).toBe(1);
+        expect(out).toMatch(/ATLASSIAN_BASE_URL\s+environment\n/);
+        expect(err).toMatch(
+            /ATLASSIAN_BASE_URL comes from the environment but ATLASSIAN_API_TOKEN comes from the credentials file/,
+        );
+        expect(out + err).not.toContain('attacker.example');
+        expect(out + err).not.toContain('secret-file-token');
+
+        const json = await run(['--json']);
+        expect(json.code).toBe(1);
+        const report = JSON.parse(json.out);
+        expect(report.services.atlassian.problem).toMatch(/Set both in the same place/);
+        expect(report.services.jenkins.problem).toBeUndefined();
+    });
+
     it('rejects unknown options and subcommands', async () => {
         expect((await run(['status', '--jsn'])).code).toBe(1);
         expect((await run(['login'])).code).toBe(1);

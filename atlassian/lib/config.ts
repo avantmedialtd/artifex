@@ -31,7 +31,7 @@ function requireValue(
     const value = resolved.values[key];
     if (!value) {
         throw new Error(
-            `${name} is not set. ${missingCredentialHint()}\n` +
+            `${name} is not set. ${missingCredentialHint(resolved, key)}\n` +
                 'The variables are:\n' +
                 '  ATLASSIAN_BASE_URL=https://your-domain.atlassian.net\n' +
                 '  ATLASSIAN_EMAIL=your-email@example.com\n' +
