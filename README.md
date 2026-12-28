@@ -264,6 +264,7 @@ af bb pr task update 42 7 --resolved
 # PR review/gate state (read-only)
 af bb pr activity 42                       af bb pr reviewers 42 --pending
 af bb pr status 42                         # build/commit statuses — "is it green?"
+af bb pr get 42 --checks                   # one PR's builds and conflicting paths (also with --json)
 
 # Pipelines
 af bb pipeline list --branch main

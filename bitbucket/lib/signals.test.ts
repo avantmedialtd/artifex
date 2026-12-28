@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
     groupSignalFailures,
+    headCommitStatuses,
+    pullRequestChecks,
     summarizeBuilds,
     summarizeConflicts,
     summarizeReview,
@@ -225,6 +227,93 @@ describe('summarizeBuilds', () => {
             count: 0,
         });
         expect(summarizeBuilds([], 'abc123def456')).toEqual({ state: 'none', count: 0 });
+    });
+});
+
+describe('headCommitStatuses', () => {
+    const HEAD_FULL = 'abc123def4567890abc123def4567890abc123de';
+    const onHead: BitbucketCommitStatus = {
+        key: 'head',
+        state: 'SUCCESSFUL',
+        commit: { hash: HEAD_FULL },
+    };
+    const onOld: BitbucketCommitStatus = {
+        key: 'old',
+        state: 'FAILED',
+        commit: { hash: '999999999999aaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    };
+    const noCommit: BitbucketCommitStatus = { key: 'none', state: 'INPROGRESS' };
+
+    it('keeps the statuses of the head commit and those without a commit, in order', () => {
+        const statuses = [noCommit, onOld, onHead];
+        expect(headCommitStatuses(statuses, 'abc123def456')).toEqual([noCommit, onHead]);
+        expect(headCommitStatuses(statuses, HEAD_FULL)).toEqual([noCommit, onHead]);
+    });
+
+    it('keeps every status when the head hash is unknown', () => {
+        expect(headCommitStatuses([onOld, onHead], undefined)).toEqual([onOld, onHead]);
+    });
+});
+
+describe('pullRequestChecks', () => {
+    const passed: BitbucketCommitStatus = {
+        key: 'ci',
+        state: 'SUCCESSFUL',
+        url: 'https://ci.example.com/1',
+        commit: { hash: 'abc123def4567890abc123def4567890abc123de' },
+    };
+    const failedBefore: BitbucketCommitStatus = {
+        key: 'ci',
+        state: 'FAILED',
+        commit: { hash: '999999999999aaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    };
+    const conflict = { path: 'src/a.ts', scenario: 'content', message: 'conflict' };
+    const signals: PullRequestSignals = {
+        builds: { value: [failedBefore, passed] },
+        conflicts: { value: { values: [conflict], size: 1, pagelen: 500, page: 1 } },
+    };
+
+    it('holds each summary next to the raw data it counts', () => {
+        expect(pullRequestChecks(pr(), signals)).toEqual({
+            builds: { state: 'passed', count: 1, statuses: [passed] },
+            conflicts: { count: 1, more: false, values: [conflict] },
+        });
+    });
+
+    it('has empty lists when there are no statuses and no conflicts', () => {
+        expect(
+            pullRequestChecks(pr(), { builds: { value: [] }, conflicts: { value: {} } }),
+        ).toEqual({
+            builds: { state: 'none', count: 0, statuses: [] },
+            conflicts: { count: 0, more: false, values: [] },
+        });
+    });
+
+    it('is null for a pull request that was not checked', () => {
+        expect(pullRequestChecks(pr({ state: 'MERGED' }), null)).toBeNull();
+    });
+
+    it('replaces a failed builds signal with its error', () => {
+        const error = { message: 'fetch failed' };
+        expect(pullRequestChecks(pr(), { ...signals, builds: { error } })).toEqual({
+            builds: { error },
+            conflicts: { count: 1, more: false, values: [conflict] },
+        });
+    });
+
+    it('replaces a failed conflicts signal with its error', () => {
+        const error = { status: 403, message: 'Forbidden' };
+        expect(pullRequestChecks(pr(), { ...signals, conflicts: { error } })).toEqual({
+            builds: { state: 'passed', count: 1, statuses: [passed] },
+            conflicts: { error },
+        });
+    });
+
+    it('reports more when a next page exists without a size', () => {
+        const page = { values: [conflict], next: 'https://x/2' };
+        expect(
+            pullRequestChecks(pr(), { ...signals, conflicts: { value: page } })?.conflicts,
+        ).toEqual({ count: 1, more: true, values: [conflict] });
     });
 });
 

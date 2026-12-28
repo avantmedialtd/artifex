@@ -6,7 +6,7 @@ import { parseArgs, handleBitbucket, showBitbucketHelp } from './bitbucket.ts';
 import { AtlassianHttpError } from '../atlassian/lib/request.ts';
 import * as client from '../bitbucket/lib/client.ts';
 import * as bbConfig from '../bitbucket/lib/config.ts';
-import { bbRequest } from '../bitbucket/lib/request.ts';
+import { bbPaginate, bbRequest } from '../bitbucket/lib/request.ts';
 import { defaultTextInputIo } from '../utils/text-input.ts';
 
 vi.mock('../bitbucket/lib/client.ts', () => ({
@@ -55,6 +55,7 @@ function expectNothingSent(): void {
 // `pr list --mine` resolves `/user` through `bbRequest` directly, not the client.
 vi.mock('../bitbucket/lib/request.ts', () => ({
     bbRequest: vi.fn(),
+    bbPaginate: vi.fn(),
     getBitbucketAuthHeader: vi.fn(() => 'Basic secret'),
 }));
 
@@ -790,6 +791,185 @@ describe('pr list / pr mine --checks', () => {
         expect(code).toBe(1);
         expect(client.listPullRequestSignals).not.toHaveBeenCalled();
         expect(stderr()).toContain('HTTP 500: boom');
+        expect(logSpy).not.toHaveBeenCalled();
+    });
+});
+
+// One pull request's signals. The real client functions run over the mocked request
+// layer, so these tests see the requests that go out.
+describe('pr get --checks', () => {
+    let logSpy: ReturnType<typeof vi.spyOn>;
+    let errSpy: ReturnType<typeof vi.spyOn>;
+
+    const PR_URL = 'https://api.bitbucket.org/2.0/repositories/ws/repo/pullrequests/42';
+    const base = ['--workspace', 'ws', '--repo', 'repo'];
+    const pr = {
+        id: 42,
+        title: 'PR 42',
+        state: 'OPEN',
+        author: { type: 'user', account_id: 'acc-1', display_name: 'acc-1' },
+        source: { branch: { name: 'feature/42' }, commit: { hash: 'abc123def456' } },
+        destination: { branch: { name: 'main' }, repository: { full_name: 'ws/repo' } },
+        links: { self: { href: PR_URL } },
+        created_on: '2026-09-01T00:00:00Z',
+        updated_on: '2026-09-02T00:00:00Z',
+    };
+    const build = (state: string) => ({ key: 'ci', state, commit: { hash: 'abc123def4567890' } });
+
+    const stdout = (): string => logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    const stderr = (): string => errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    /** Every request sent, as its arguments: a lone URL is a GET without a body. */
+    const requests = (): unknown[][] => [
+        ...vi.mocked(bbRequest).mock.calls,
+        ...vi.mocked(bbPaginate).mock.calls,
+    ];
+
+    /** Answers for the three endpoints; an `Error` makes that request fail. */
+    function respond(answers: { pr?: unknown; statuses?: unknown[] | Error; conflicts?: unknown }) {
+        const { pr: found = pr, statuses = [], conflicts = { values: [] } } = answers;
+        vi.mocked(bbRequest).mockImplementation((async (url: string) => {
+            const answer =
+                url === PR_URL ? found : url === `${PR_URL}/conflicts` ? conflicts : null;
+            if (answer === null) throw new Error(`unexpected request: ${url}`);
+            if (answer instanceof Error) throw answer;
+            return answer;
+        }) as never);
+        vi.mocked(bbPaginate).mockImplementation((() =>
+            (async function* () {
+                if (statuses instanceof Error) throw statuses;
+                yield* statuses;
+            })()) as never);
+    }
+
+    beforeEach(async () => {
+        const actual = await vi.importActual<typeof client>('../bitbucket/lib/client.ts');
+        vi.mocked(client.getPullRequest).mockReset().mockImplementation(actual.getPullRequest);
+        vi.mocked(client.listPullRequestSignals)
+            .mockReset()
+            .mockImplementation(actual.listPullRequestSignals);
+        vi.mocked(client.listPullRequests).mockReset();
+        vi.mocked(bbRequest).mockReset();
+        vi.mocked(bbPaginate).mockReset();
+        logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+        vi.mocked(client.getPullRequest).mockReset();
+        vi.mocked(client.listPullRequestSignals).mockReset();
+        vi.mocked(bbRequest).mockReset();
+        vi.mocked(bbPaginate).mockReset();
+    });
+
+    it('requests only the pull request without the flag', async () => {
+        respond({});
+        const code = await handleBitbucket(['pr', 'get', '42', ...base]);
+        expect(code).toBe(0);
+        expect(requests()).toEqual([[PR_URL]]);
+        expect(stdout()).toContain('| State | OPEN |');
+        expect(stdout()).not.toContain('Builds');
+        expect(stdout()).not.toContain('Conflicts');
+    });
+
+    it('requests the pull request, its statuses and its conflicts, and exits 0 on bad news', async () => {
+        respond({
+            statuses: [build('FAILED')],
+            conflicts: { values: [{ path: 'src/a.ts' }, { path: 'README.md' }], size: 2 },
+        });
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', ...base]);
+        expect(code).toBe(0);
+        expect(requests()).toEqual([
+            [PR_URL],
+            [`${PR_URL}/conflicts`],
+            [`${PR_URL}/statuses?pagelen=100`],
+        ]);
+        expect(client.listPullRequests).not.toHaveBeenCalled();
+        expect(stdout()).toContain('| Builds | ✗ 1 failed |\n| Conflicts | ✗ 2 |');
+        expect(stdout()).toContain('## Conflicts\n\n- `src/a.ts`\n- `README.md`');
+        expect(errSpy).not.toHaveBeenCalled();
+    });
+
+    it('reads ✓ none, with no Conflicts section, when there are no conflicts', async () => {
+        respond({});
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', ...base]);
+        expect(code).toBe(0);
+        expect(stdout()).toContain('| Conflicts | ✓ none |');
+        expect(stdout()).not.toContain('## Conflicts');
+    });
+
+    it('makes no signal request for a pull request that is not open', async () => {
+        const merged = { ...pr, state: 'MERGED' };
+        respond({ pr: merged });
+        expect(await handleBitbucket(['pr', 'get', '42', '--checks', ...base])).toBe(0);
+        expect(stdout()).toContain('| Builds | — |\n| Conflicts | — |');
+
+        logSpy.mockClear();
+        expect(await handleBitbucket(['pr', 'get', '42', '--checks', '--json', ...base])).toBe(0);
+        expect(JSON.parse(stdout())).toEqual({ ...merged, checks: null });
+
+        expect(requests()).toEqual([[PR_URL], [PR_URL]]);
+        expect(errSpy).not.toHaveBeenCalled();
+    });
+
+    it('--json without the flag prints the raw pull request', async () => {
+        respond({});
+        const code = await handleBitbucket(['pr', 'get', '42', '--json', ...base]);
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout())).toEqual(pr);
+        expect(requests()).toEqual([[PR_URL]]);
+    });
+
+    it('--checks --json adds the checks member', async () => {
+        respond({
+            statuses: [build('SUCCESSFUL')],
+            conflicts: { values: [{ path: 'src/a.ts' }], size: 1 },
+        });
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', '--json', ...base]);
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout())).toEqual({
+            ...pr,
+            checks: {
+                builds: { state: 'passed', count: 1, statuses: [build('SUCCESSFUL')] },
+                conflicts: { count: 1, more: false, values: [{ path: 'src/a.ts' }] },
+            },
+        });
+        expect(errSpy).not.toHaveBeenCalled();
+    });
+
+    it('warns about a signal that could not be fetched, and exits 0', async () => {
+        respond({
+            statuses: [build('SUCCESSFUL')],
+            conflicts: new AtlassianHttpError('Forbidden', 403),
+        });
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', ...base]);
+        expect(code).toBe(0);
+        expect(stdout()).toContain('| Builds | ✓ 1 passed |\n| Conflicts | ? |');
+        expect(stderr()).toBe(
+            'Warning: conflicts unavailable for 1 pull request (HTTP 403: Forbidden)',
+        );
+    });
+
+    it('--json keeps stdout parseable when a signal could not be fetched', async () => {
+        respond({ conflicts: new AtlassianHttpError('Forbidden', 403) });
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', '--json', ...base]);
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout()).checks).toEqual({
+            builds: { state: 'none', count: 0, statuses: [] },
+            conflicts: { error: { status: 403, message: 'Forbidden' } },
+        });
+        expect(stderr()).toBe(
+            'Warning: conflicts unavailable for 1 pull request (HTTP 403: Forbidden)',
+        );
+    });
+
+    it('exits 1 without a signal request when the pull request cannot be fetched', async () => {
+        respond({ pr: new AtlassianHttpError('HTTP 404: Not Found', 404) });
+        const code = await handleBitbucket(['pr', 'get', '42', '--checks', ...base]);
+        expect(code).toBe(1);
+        expect(requests()).toEqual([[PR_URL]]);
+        expect(stderr()).toContain('HTTP 404: Not Found');
         expect(logSpy).not.toHaveBeenCalled();
     });
 });
@@ -2581,6 +2761,15 @@ describe('showBitbucketHelp', () => {
         );
         expect(help).toContain('af bb pr update 42 --description-file final.md --ready');
         expect(prose).toContain('pr create, pr update, pr ready, pr draft, pr comment and pr task');
+    });
+
+    it('documents --checks on pr get, its cost and its JSON', () => {
+        const help = reference();
+        const prose = help.replace(/\s+/g, ' ');
+        expect(help).toContain('pr get <id> [--checks]');
+        expect(prose).toContain('It has no effect with --json on the lists.');
+        expect(prose).toContain('for one PR, in about four requests in all');
+        expect(prose).toContain('with --json adds them as a checks member');
     });
 
     it('prints the multi-line example flush-left so it can be copied', () => {
