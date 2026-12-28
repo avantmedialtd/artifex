@@ -9,21 +9,60 @@
  * with its replies (which carry no `resolution` of their own).
  *
  * Pull request lists are the opposite case: `pullRequestQuery` builds their
- * server-side `q` filter, so that `--limit` counts only matching pull requests.
+ * server-side `q` filter, so that `--limit` counts only matching pull requests,
+ * and `withStateClause` puts the state filter in front of it.
  */
 
-import type { BitbucketComment, BitbucketTask } from './types.ts';
+import type { BitbucketComment, BitbucketPullRequestState, BitbucketTask } from './types.ts';
+
+const ALL_PULL_REQUEST_STATES: BitbucketPullRequestState[] = [
+    'OPEN',
+    'MERGED',
+    'DECLINED',
+    'SUPERSEDED',
+];
+
+/**
+ * The explicit `state` values to request. Bitbucket returns only OPEN pull
+ * requests when `state` is absent, so `ALL` must name every state (sent as a
+ * repeated `state` parameter) rather than omit the filter.
+ */
+export function pullRequestStates(
+    state?: BitbucketPullRequestState | 'ALL',
+): BitbucketPullRequestState[] {
+    if (state === 'ALL') return [...ALL_PULL_REQUEST_STATES];
+    return [state ?? 'OPEN'];
+}
 
 /**
  * The `q` filter of `pr list` and `pr mine`: `author.nickname="<author>"` for
  * `--author`, `draft=true` for `--draft` or `draft=false` for `--ready`, joined
  * with ` AND ` when both are given. `undefined` when there is nothing to filter.
+ * The state is not part of it: the client adds it with `withStateClause`.
  */
 export function pullRequestQuery(filter: { author?: string; draft?: boolean }): string | undefined {
     const clauses: string[] = [];
     if (filter.author) clauses.push(`author.nickname="${filter.author}"`);
     if (filter.draft !== undefined) clauses.push(`draft=${filter.draft}`);
     return clauses.length > 0 ? clauses.join(' AND ') : undefined;
+}
+
+/**
+ * `q` with the state filter as its first clause, or `undefined` when there is no
+ * `q`. Bitbucket ignores the `state` parameter of a pull request list whenever
+ * `q` is present (checked 2026-12-28), so the state has to be in `q` too.
+ *
+ * `q` must be a single clause or clauses joined with ` AND `: it is not wrapped
+ * in parentheses, so a top-level `OR` in it would escape the state clause.
+ */
+export function withStateClause(
+    q: string | undefined,
+    state?: BitbucketPullRequestState | 'ALL',
+): string | undefined {
+    if (!q) return undefined;
+    const clauses = pullRequestStates(state).map(s => `state="${s}"`);
+    const stateClause = clauses.length > 1 ? `(${clauses.join(' OR ')})` : clauses[0];
+    return `${stateClause} AND ${q}`;
 }
 
 export type ResolutionFilter = 'resolved' | 'unresolved';

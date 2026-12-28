@@ -3,6 +3,8 @@
  * See https://developer.atlassian.com/cloud/bitbucket/rest/.
  */
 
+import type { BuildSummary, ConflictSummary } from './signals.ts';
+
 export interface BitbucketUser {
     type: 'user';
     account_id: string;
@@ -332,18 +334,30 @@ export interface BitbucketPaginated<T> {
     size?: number;
 }
 
-// --- Merge signals (`pr list` / `pr mine --checks`) ---
+// --- Merge signals (`pr list` / `pr mine` / `pr get --checks`) ---
 
 /**
  * The outcome of fetching one signal: the raw data, or the captured failure
  * (`status` is set for an HTTP error). Failures are recorded, never thrown.
  */
-export type SignalResult<T> = { value: T } | { error: { status?: number; message: string } };
+export type SignalResult<T> = { value: T } | SignalError;
+
+export interface SignalError {
+    error: { status?: number; message: string };
+}
 
 /** The raw merge signals of one open pull request, as fetched by `listPullRequestSignals`. */
 export interface PullRequestSignals {
     builds: SignalResult<BitbucketCommitStatus[]>;
     conflicts: SignalResult<BitbucketPaginated<BitbucketConflict>>;
+}
+
+/** The `checks` member of `pr get --checks --json`, built by `pullRequestChecks`. */
+export interface PullRequestChecks {
+    /** `statuses` are the raw head-commit statuses, the ones the summary counts. */
+    builds: (BuildSummary & { statuses: BitbucketCommitStatus[] }) | SignalError;
+    /** `values` are the raw entries of the first page of conflicts. */
+    conflicts: (ConflictSummary & { values: BitbucketConflict[] }) | SignalError;
 }
 
 export interface BitbucketCreatePullRequestRequest {

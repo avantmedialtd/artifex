@@ -23,7 +23,9 @@ import type {
     BitbucketComment,
     BitbucketCommit,
     BitbucketCommitStatus,
+    BitbucketConflict,
     BitbucketDiffStatEntry,
+    BitbucketPaginated,
     BitbucketParticipant,
     BitbucketPipeline,
     BitbucketPipelineStep,
@@ -343,6 +345,143 @@ describe('pull request list review and signal columns', () => {
         );
         expect(row(out, 0)).toMatchObject({ Builds: '✗ 1 failed', Conflicts: '✓ none' });
         expect(row(out, 1)).toMatchObject({ ID: '#7', Builds: '—', Conflicts: '—' });
+    });
+
+    describe('formatPullRequest', () => {
+        const described: BitbucketPullRequest = {
+            ...base,
+            participants: [vote('Bob', 'approved')],
+            description: 'What it does.',
+        };
+        // The formatter prints local time, so the expected dates are computed too.
+        const date = (iso: string) =>
+            new Date(iso).toLocaleDateString('en-US', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        const table = [
+            '# #42: Fix bug',
+            '',
+            '| Field | Value |',
+            '|-------|-------|',
+            '| State | OPEN |',
+            '| Author | Me |',
+            '| Source | `feature/x` |',
+            '| Destination | `main` |',
+            `| Created | ${date(base.created_on)} |`,
+            `| Updated | ${date(base.updated_on)} |`,
+        ];
+        const reviewers = '| Reviewers | Bob (✓ approved) |';
+        const description = ['', '## Description', '', 'What it does.'];
+        const conflicts = (page: BitbucketPaginated<BitbucketConflict>) =>
+            signals(undefined, { value: page });
+
+        it('has no signal rows and no Conflicts section without signals', () => {
+            expect(formatPullRequest(described).split('\n')).toEqual([
+                ...table,
+                reviewers,
+                ...description,
+            ]);
+        });
+
+        it('adds the rows after Updated and lists the conflicts before the description', () => {
+            const out = formatPullRequest(
+                described,
+                signals(
+                    { value: [status('FAILED')] },
+                    {
+                        value: {
+                            values: [
+                                { path: 'src/a.ts', scenario: 'content', message: 'ignored' },
+                                { path: 'README.md', message: 'deleted here' },
+                                { path: 'plain.txt' },
+                            ],
+                            size: 3,
+                        },
+                    },
+                ),
+            );
+            expect(out.split('\n')).toEqual([
+                ...table,
+                '| Builds | ✗ 1 failed |',
+                '| Conflicts | ✗ 3 |',
+                reviewers,
+                '',
+                '## Conflicts',
+                '',
+                '- `src/a.ts` — content',
+                '- `README.md` — deleted here',
+                '- `plain.txt`',
+                ...description,
+            ]);
+        });
+
+        it('has no Conflicts section when there are none', () => {
+            const out = formatPullRequest(described, signals());
+            expect(out.split('\n')).toEqual([
+                ...table,
+                '| Builds | — |',
+                '| Conflicts | ✓ none |',
+                reviewers,
+                ...description,
+            ]);
+        });
+
+        it('shows — in both rows for a pull request that was not checked', () => {
+            const out = formatPullRequest({ ...described, state: 'MERGED' }, null);
+            expect(out).toContain('| Builds | — |\n| Conflicts | — |\n');
+            expect(out).not.toContain('## Conflicts');
+        });
+
+        it('shows ? for a signal that could not be fetched, keeping the other', () => {
+            const error = { status: 403, message: 'Forbidden' };
+            const noConflicts = formatPullRequest(
+                described,
+                signals({ value: [status('SUCCESSFUL')] }, { error }),
+            );
+            expect(noConflicts).toContain('| Builds | ✓ 1 passed |\n| Conflicts | ? |\n');
+            expect(noConflicts).not.toContain('## Conflicts');
+
+            const noBuilds = formatPullRequest(
+                described,
+                signals({ error }, { value: { values: [{ path: 'a.ts' }] } }),
+            );
+            expect(noBuilds).toContain('| Builds | ? |\n| Conflicts | ✗ 1 |\n');
+            expect(noBuilds).toContain('## Conflicts\n\n- `a.ts`\n');
+        });
+
+        it('keeps an untrusted path or note on its own line and inside its markup', () => {
+            const out = formatPullRequest(
+                base,
+                conflicts({ values: [{ path: 'a`b\n## c', message: 'one\ntwo' }] }),
+            );
+            expect(out.split('\n').slice(-1)).toEqual(['- `a_b_## c` — one_two']);
+        });
+
+        it('says that more conflicts exist when the page has a next and no size', () => {
+            const out = formatPullRequest(
+                base,
+                conflicts({ values: [{ path: 'a.ts' }], next: 'https://x/2' }),
+            );
+            expect(out).toContain('| Conflicts | ✗ 1+ |');
+            expect(out.split('\n').slice(-3)).toEqual([
+                '- `a.ts`',
+                '',
+                '_More conflicts exist than the 1 listed here._',
+            ]);
+        });
+
+        it('says that more conflicts exist when size exceeds the page', () => {
+            const out = formatPullRequest(
+                base,
+                conflicts({ values: [{ path: 'a.ts' }], size: 7, next: 'https://x/2' }),
+            );
+            expect(out).toContain('| Conflicts | ✗ 7 |');
+            expect(out).toMatch(/_More conflicts exist than the 1 listed here\._$/);
+        });
     });
 
     it('still escapes pipes in titles', () => {

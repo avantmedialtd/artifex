@@ -84,6 +84,7 @@ import type {
     PullRequestSignals,
     SignalResult,
 } from './types.ts';
+import { pullRequestStates, withStateClause } from './filters.ts';
 import { buildScheduleBody, type CreateScheduleOptions } from './schedules.ts';
 
 const API_BASE = 'https://api.bitbucket.org/2.0';
@@ -127,25 +128,6 @@ export async function getRepository(workspace: string, repo: string): Promise<Bi
 
 // --- Pull requests ------------------------------------------------------
 
-const ALL_PULL_REQUEST_STATES: BitbucketPullRequestState[] = [
-    'OPEN',
-    'MERGED',
-    'DECLINED',
-    'SUPERSEDED',
-];
-
-/**
- * The explicit `state` values to request. Bitbucket returns only OPEN pull
- * requests when `state` is absent, so `ALL` must name every state (sent as a
- * repeated `state` parameter) rather than omit the filter.
- */
-export function pullRequestStates(
-    state?: BitbucketPullRequestState | 'ALL',
-): BitbucketPullRequestState[] {
-    if (state === 'ALL') return [...ALL_PULL_REQUEST_STATES];
-    return [state ?? 'OPEN'];
-}
-
 function appendStateParams(
     params: URLSearchParams,
     state?: BitbucketPullRequestState | 'ALL',
@@ -176,7 +158,11 @@ function withListParams(url: string, q: string | undefined): string {
 
 export interface ListPullRequestsOptions {
     state?: BitbucketPullRequestState | 'ALL';
-    /** Bitbucket filter query, e.g. `author.nickname="alice" AND draft=true`. */
+    /**
+     * Bitbucket filter query without the state, e.g.
+     * `author.nickname="alice" AND draft=true`: clauses joined with ` AND `.
+     * `state` is sent as its first clause.
+     */
     q?: string;
 }
 
@@ -185,13 +171,11 @@ export async function listPullRequests(
     repo: string,
     opts: ListPullRequestsOptions = {},
 ): Promise<BitbucketPullRequest[]> {
+    const q = withStateClause(opts.q, opts.state);
     const params = new URLSearchParams();
     appendStateParams(params, opts.state);
-    const url = withListParams(
-        `${repoUrl(workspace, repo)}/pullrequests?${params.toString()}`,
-        opts.q,
-    );
-    const mapNext = (next: string): string => withListParams(next, opts.q);
+    const url = withListParams(`${repoUrl(workspace, repo)}/pullrequests?${params.toString()}`, q);
+    const mapNext = (next: string): string => withListParams(next, q);
     const out: BitbucketPullRequest[] = [];
     for await (const pr of paginate<BitbucketPullRequest>(url, { mapNext })) {
         out.push(pr);
@@ -827,7 +811,10 @@ export async function listUserWorkspaces(): Promise<BitbucketWorkspaceAccess[]> 
 
 export interface ListUserPullRequestsOptions {
     state?: BitbucketPullRequestState | 'ALL';
-    /** Bitbucket filter query, e.g. `draft=true`. Set on every page request. */
+    /**
+     * Bitbucket filter query without the state, e.g. `draft=true`: clauses joined
+     * with ` AND `. `state` is sent as its first clause. Set on every page request.
+     */
     q?: string;
     /** Stop draining pages once this many pull requests are collected. Unbounded when omitted. */
     limit?: number;
@@ -844,15 +831,16 @@ export async function listWorkspacePullRequestsForUser(
     user: string,
     opts: ListUserPullRequestsOptions = {},
 ): Promise<BitbucketPullRequest[]> {
+    const q = withStateClause(opts.q, opts.state);
     const params = new URLSearchParams();
     appendStateParams(params, opts.state);
     params.append('sort', '-updated_on');
     const url = withListParams(
         `${API_BASE}/workspaces/${encodeURIComponent(workspace)}` +
             `/pullrequests/${encodeURIComponent(user)}?${params.toString()}`,
-        opts.q,
+        q,
     );
-    const mapNext = (next: string): string => withListParams(next, opts.q);
+    const mapNext = (next: string): string => withListParams(next, q);
     const out: BitbucketPullRequest[] = [];
     for await (const pr of paginate<BitbucketPullRequest>(url, { mapNext })) {
         out.push(pr);

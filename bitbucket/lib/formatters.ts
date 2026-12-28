@@ -221,7 +221,39 @@ export function formatMyPullRequestList(
     return lines.join('\n');
 }
 
-export function formatPullRequest(pr: BitbucketPullRequest): string {
+/**
+ * The Conflicts section of `pr get --checks`: one line per conflicting path, with
+ * the scenario or message Bitbucket gives for it. Empty without conflicts.
+ */
+function conflictLines(signals: PullRequestSignals): string[] {
+    if ('error' in signals.conflicts) return [];
+    const page = signals.conflicts.value;
+    const values = page.values ?? [];
+    const { count, more } = summarizeConflicts(page);
+    if (count === 0) return [];
+    const lines = ['', '## Conflicts', ''];
+    for (const { path, scenario, message } of values) {
+        const note = scenario || message;
+        // The path is untrusted text in a code span, which a backtick would end.
+        const code = `\`${replaceControls(path).replace(/`/g, '_')}\``;
+        lines.push(`- ${code}${note ? ` — ${replaceControls(note)}` : ''}`);
+    }
+    // Only the first page is fetched, whether or not it says how many there are.
+    if (more || count > values.length) {
+        lines.push('', `_More conflicts exist than the ${values.length} listed here._`);
+    }
+    return lines;
+}
+
+/**
+ * One pull request (`pr get`). `signals` adds the Builds and Conflicts rows and
+ * the Conflicts section (`--checks`); `null` means the pull request was not
+ * checked, because it is not open.
+ */
+export function formatPullRequest(
+    pr: BitbucketPullRequest,
+    signals?: PullRequestSignals | null,
+): string {
     const lines: string[] = [];
     lines.push(`# ${prLink(pr)}: ${pr.title}`);
     lines.push('');
@@ -233,6 +265,10 @@ export function formatPullRequest(pr: BitbucketPullRequest): string {
     lines.push(`| Destination | \`${pr.destination.branch.name}\` |`);
     lines.push(`| Created | ${formatDate(pr.created_on)} |`);
     lines.push(`| Updated | ${formatDate(pr.updated_on)} |`);
+    if (signals !== undefined) {
+        lines.push(`| Builds | ${buildsCell(pr, signals)} |`);
+        lines.push(`| Conflicts | ${conflictsCell(signals)} |`);
+    }
 
     const reviewers = pr.participants?.filter(p => p.role === 'REVIEWER') ?? [];
     if (reviewers.length > 0) {
@@ -248,6 +284,8 @@ export function formatPullRequest(pr: BitbucketPullRequest): string {
             .join('; ');
         lines.push(`| Reviewers | ${review} |`);
     }
+
+    if (signals) lines.push(...conflictLines(signals));
 
     if (pr.description) {
         lines.push('');
@@ -399,8 +437,7 @@ export function formatScheduleList(schedules: BitbucketPipelineSchedule[]): stri
 
 /** A download name, or other text from the server, for one table cell or line: `|` escaped, control characters as `_`. */
 function downloadName(name: string): string {
-    // eslint-disable-next-line no-control-regex
-    return escapePipe(name.replace(/[\u0000-\u001f\u007f]/g, '_'));
+    return escapePipe(replaceControls(name));
 }
 
 export function formatDownloadList(downloads: BitbucketDownload[]): string {
@@ -689,6 +726,12 @@ export function formatReviewers(participants: BitbucketParticipant[], pendingOnl
 }
 
 // ------------------------------------------------------------------------
+
+/** Text from the server for one line: control characters (a line break among them) as `_`. */
+function replaceControls(s: string): string {
+    // eslint-disable-next-line no-control-regex
+    return s.replace(/[\u0000-\u001f\u007f]/g, '_');
+}
 
 function escapePipe(s: string): string {
     return s.replace(/\|/g, '\\|').replace(/\n/g, ' ');

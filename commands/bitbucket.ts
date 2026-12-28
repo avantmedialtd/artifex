@@ -12,7 +12,7 @@ import {
     pullRequestQuery,
     resolutionFilterFromFlags,
 } from '../bitbucket/lib/filters.ts';
-import { groupSignalFailures } from '../bitbucket/lib/signals.ts';
+import { groupSignalFailures, pullRequestChecks } from '../bitbucket/lib/signals.ts';
 import { buildPullRequestUpdate } from '../bitbucket/lib/update.ts';
 import { AtlassianHttpError } from '../atlassian/lib/request.ts';
 
@@ -37,7 +37,7 @@ interface BitbucketOptions {
     state?: string;
     mine?: boolean;
     author?: string;
-    /** `pr list` / `pr mine`: add the Builds and Conflicts columns for open PRs. */
+    /** `pr list` / `pr mine` / `pr get`: add the Builds and Conflicts of open PRs. */
     checks?: boolean;
 
     // PR merge
@@ -343,7 +343,7 @@ PULL REQUESTS:
           [--draft | --ready] [--checks]
                                                     My authored PRs across all my workspaces
                                                     (--workspace W narrows; use --limit with ALL)
-  pr get <id>
+  pr get <id> [--checks]
   pr diff <id>
   pr create --title T [--from B] [--to B]
             [--description TEXT / --description-file <path|->]
@@ -365,7 +365,11 @@ PULL REQUESTS:
   ○ pending reviewers) and open Tasks, at no extra request cost.
   --checks adds Builds (head commit) and Conflicts for open PRs, at about three
   requests per listed open PR (more when a PR has many build statuses). It is
-  informational only and never changes the exit code. It has no effect with --json.
+  informational only and never changes the exit code. It has no effect with --json
+  on the lists.
+  pr get <id> --checks reads the same for one PR, in about four requests in all. It
+  also lists the conflicting paths, and with --json adds them as a checks member
+  (null when the PR is not open).
 
   Drafts show as OPEN (draft). --draft and --ready filter the lists to drafts, or
   to PRs that are not drafts. Reviewers on a draft are not notified until it is
@@ -463,6 +467,7 @@ EXAMPLES:
   af bb pr mine
   af bb pr mine --state ALL --limit 20
   af bb pr mine --checks
+  af bb pr get 42 --checks
   af bb pr create --title "Fix bug" --reviewers a:abc123,b:def456
   af bb pr update 42 --description-file final.md --ready
   af bb pr comment add 42 --body "Looks good" --reply-to 100
@@ -794,7 +799,20 @@ async function handlePr(
         case 'get': {
             const id = requireIdArg(args[1], 'pr id');
             const pr = await client.getPullRequest(ws, repo, id);
-            fmt.output(json ? pr : fmt.formatPullRequest(pr), false);
+            if (!options.checks) {
+                fmt.output(json ? pr : fmt.formatPullRequest(pr), false);
+                return 0;
+            }
+            // Informational, as in the lists: a signal that could not be fetched is
+            // a warning on stderr, and the exit code stays 0 whatever they say.
+            const [signals = null] = await client.listPullRequestSignals([pr]);
+            fmt.output(
+                json
+                    ? { ...pr, checks: pullRequestChecks(pr, signals) }
+                    : fmt.formatPullRequest(pr, signals),
+                false,
+            );
+            for (const line of groupSignalFailures([signals])) console.error(line);
             return 0;
         }
         case 'diff': {

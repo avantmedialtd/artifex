@@ -1,6 +1,7 @@
 /**
  * Pure summarizers for the review and merge-signal cells of the `pr list` /
- * `pr mine` tables, plus the grouping of signal fetch failures into warnings.
+ * `pr mine` / `pr get` tables, the JSON form of the merge signals, and the
+ * grouping of signal fetch failures into warnings.
  *
  * Kept apart from the formatters (which only lay out cells) and the client
  * (which only fetches), mirroring `filters.ts`. Signals are informational:
@@ -15,6 +16,7 @@ import type {
     BitbucketPaginated,
     BitbucketPullRequest,
     BitbucketUser,
+    PullRequestChecks,
     PullRequestSignals,
 } from './types.ts';
 
@@ -83,20 +85,27 @@ function sameCommit(a: string, b: string): boolean {
 }
 
 /**
- * Summarize the build statuses of a pull request's source head commit, the only
- * commit Bitbucket's builds check looks at (`…/statuses` covers every commit).
+ * The build statuses of a pull request's source head commit, the only commit
+ * Bitbucket's builds check looks at (`…/statuses` covers every commit).
  *
  * With `headHash` unknown, all statuses are used. Otherwise each status is judged
- * on its own: it is kept when its commit prefix-matches `headHash` (list responses
- * carry a short hash, statuses the full one) or when it carries no commit.
+ * on its own: it is kept when its commit prefix-matches `headHash` (pull request
+ * responses carry a short hash, statuses the full one) or when it carries no commit.
  */
+export function headCommitStatuses(
+    statuses: BitbucketCommitStatus[],
+    headHash: string | undefined,
+): BitbucketCommitStatus[] {
+    if (!headHash) return statuses;
+    return statuses.filter(s => !s.commit?.hash || sameCommit(s.commit.hash, headHash));
+}
+
+/** Summarize the build statuses of the head commit (see `headCommitStatuses`). */
 export function summarizeBuilds(
     statuses: BitbucketCommitStatus[],
     headHash: string | undefined,
 ): BuildSummary {
-    const onHead = headHash
-        ? statuses.filter(s => !s.commit?.hash || sameCommit(s.commit.hash, headHash))
-        : statuses;
+    const onHead = headCommitStatuses(statuses, headHash);
     for (const [statusState, state] of BUILD_PRECEDENCE) {
         const count = onHead.filter(s => s.state === statusState).length;
         if (count > 0) return { state, count };
@@ -119,6 +128,39 @@ export interface ConflictSummary {
 export function summarizeConflicts(page: BitbucketPaginated<BitbucketConflict>): ConflictSummary {
     if (typeof page.size === 'number') return { count: page.size, more: false };
     return { count: page.values?.length ?? 0, more: Boolean(page.next) };
+}
+
+// --- JSON (`pr get --checks --json`) ------------------------------------
+
+/**
+ * The `checks` member `pr get --checks --json` adds to the pull request: each
+ * signal's summary, as the table shows it, next to the raw data it was made
+ * from. A signal that could not be fetched keeps its `{ error }`. `null` when
+ * the pull request was not checked, because it is not open.
+ */
+export function pullRequestChecks(
+    pr: BitbucketPullRequest,
+    signals: PullRequestSignals | null,
+): PullRequestChecks | null {
+    if (!signals) return null;
+    const { builds, conflicts } = signals;
+    const headHash = pr.source.commit?.hash;
+    return {
+        builds:
+            'error' in builds
+                ? { error: builds.error }
+                : {
+                      ...summarizeBuilds(builds.value, headHash),
+                      statuses: headCommitStatuses(builds.value, headHash),
+                  },
+        conflicts:
+            'error' in conflicts
+                ? { error: conflicts.error }
+                : {
+                      ...summarizeConflicts(conflicts.value),
+                      values: conflicts.value.values ?? [],
+                  },
+    };
 }
 
 // --- Fetch failures -----------------------------------------------------

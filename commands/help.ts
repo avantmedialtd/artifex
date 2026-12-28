@@ -144,6 +144,9 @@ function showGeneralHelp(): void {
     section('OPTIONS');
     listItem('--help, -h            Show help information');
 
+    section('ENVIRONMENT');
+    listItem('AF_REQUEST_LOG=<file>  Append a line to <file> for every HTTP request af sends');
+
     console.log("\nRun 'af help <command>' for more information on a command.");
 }
 

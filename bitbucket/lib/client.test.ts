@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AtlassianHttpError } from '../../atlassian/lib/request.ts';
 import * as bbRequestModule from './request.ts';
-import type { BitbucketPullRequest } from './types.ts';
+import type { BitbucketPullRequest, BitbucketPullRequestState } from './types.ts';
 import {
     buildCommentBody,
     buildTaskBody,
@@ -27,7 +27,6 @@ import {
     listPullRequestActivity,
     listPullRequestStatuses,
     listPullRequests,
-    pullRequestStates,
     listUserWorkspaces,
     listWorkspacePullRequestsForUser,
     listMyPullRequests,
@@ -417,20 +416,6 @@ describe('updatePullRequest', () => {
 
 // --- Pull request state parameters ----------------------------------------
 
-describe('pullRequestStates', () => {
-    it('defaults to OPEN', () => {
-        expect(pullRequestStates()).toEqual(['OPEN']);
-    });
-
-    it('passes a single state through', () => {
-        expect(pullRequestStates('MERGED')).toEqual(['MERGED']);
-    });
-
-    it('expands ALL to every state', () => {
-        expect(pullRequestStates('ALL')).toEqual(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']);
-    });
-});
-
 describe('listPullRequests state params', () => {
     beforeEach(() => {
         vi.mocked(bbRequestModule.bbPaginate)
@@ -464,10 +449,10 @@ describe('listPullRequests state params', () => {
         expect(requestedUrl().searchParams.getAll('state')).toEqual(['OPEN']);
     });
 
-    it('still forwards q', async () => {
+    it('sends the state both in front of q and as a param', async () => {
         await listPullRequests('ws', 'repo', { state: 'OPEN', q: 'source.branch.name="feat"' });
         const url = requestedUrl();
-        expect(url.searchParams.get('q')).toBe('source.branch.name="feat"');
+        expect(url.searchParams.get('q')).toBe('state="OPEN" AND source.branch.name="feat"');
         expect(url.searchParams.getAll('state')).toEqual(['OPEN']);
     });
 });
@@ -482,7 +467,7 @@ describe('review fields on the pull request list requests', () => {
         {
             name: 'listPullRequests',
             list: () => listPullRequests('ws', 'repo', { q: 'source.branch.name="feat"' }),
-            others: { state: ['OPEN'], q: ['source.branch.name="feat"'] },
+            others: { state: ['OPEN'], q: ['state="OPEN" AND source.branch.name="feat"'] },
             next: `${REPO}/pullrequests?state=OPEN&page=2`,
         },
         {
@@ -558,21 +543,26 @@ describe('review fields on the pull request list requests', () => {
 
 // `--author` and `--draft` / `--ready` reach both list endpoints as `q`, which is
 // set again on every `next` URL, so the filter never depends on Bitbucket
-// echoing it there.
+// echoing it there. The state goes in front of the filter, because Bitbucket
+// ignores the `state` parameter when `q` is present.
 describe('q on the pull request list requests', () => {
+    type ListState = BitbucketPullRequestState | 'ALL';
+
     const Q = 'author.nickname="alice" AND draft=true';
+    const SENT_Q = `state="OPEN" AND ${Q}`;
     const FIELDS = '+values.participants,+values.reviewers';
 
     const LIST_CALLS = [
         {
             name: 'listPullRequests',
-            list: (q?: string) => listPullRequests('ws', 'repo', { q }),
+            list: (q?: string, state?: ListState) => listPullRequests('ws', 'repo', { q, state }),
             others: { state: ['OPEN'] },
             next: `${REPO}/pullrequests?state=OPEN&page=2`,
         },
         {
             name: 'listWorkspacePullRequestsForUser',
-            list: (q?: string) => listWorkspacePullRequestsForUser('ws', '{me-uuid}', { q }),
+            list: (q?: string, state?: ListState) =>
+                listWorkspacePullRequestsForUser('ws', '{me-uuid}', { q, state }),
             others: { state: ['OPEN'], sort: ['-updated_on'] },
             next: `${BASE}/workspaces/ws/pullrequests/%7Bme-uuid%7D?state=OPEN&sort=-updated_on&page=2`,
         },
@@ -596,7 +586,7 @@ describe('q on the pull request list requests', () => {
         async ({ list, others }) => {
             await list(Q);
             const { url } = paginateCall();
-            expect(url.searchParams.getAll('q')).toEqual([Q]);
+            expect(url.searchParams.getAll('q')).toEqual([SENT_Q]);
             expect(url.searchParams.getAll('fields')).toEqual([FIELDS]);
             for (const [key, values] of Object.entries(others)) {
                 expect(url.searchParams.getAll(key)).toEqual(values);
@@ -607,7 +597,7 @@ describe('q on the pull request list requests', () => {
     it.each(LIST_CALLS)('$name adds q to a next URL that lacks it', async ({ list, next }) => {
         await list(Q);
         const mapped = new URL(paginateCall().mapNext(next));
-        expect(mapped.searchParams.getAll('q')).toEqual([Q]);
+        expect(mapped.searchParams.getAll('q')).toEqual([SENT_Q]);
         expect(mapped.searchParams.getAll('fields')).toEqual([FIELDS]);
         expect(mapped.searchParams.get('page')).toBe('2');
     });
@@ -617,22 +607,54 @@ describe('q on the pull request list requests', () => {
         async ({ list, next }) => {
             await list(Q);
             const { mapNext } = paginateCall();
-            const echoed = `${next}&${new URLSearchParams({ q: Q }).toString()}`;
+            const echoed = `${next}&${new URLSearchParams({ q: SENT_Q }).toString()}`;
             const stale = `${next}&${new URLSearchParams([
                 ['q', 'draft=false'],
                 ['q', 'draft=true'],
             ]).toString()}`;
             for (const input of [echoed, stale]) {
                 const mapped = new URL(mapNext(input));
-                expect(mapped.searchParams.getAll('q')).toEqual([Q]);
+                expect(mapped.searchParams.getAll('q')).toEqual([SENT_Q]);
                 expect(mapped.searchParams.get('page')).toBe('2');
             }
         },
     );
 
+    it.each(LIST_CALLS)(
+        '$name puts a single state in q, on its first URL and on a next URL without q',
+        async ({ list, next }) => {
+            await list('draft=false', 'MERGED');
+            const { url, mapNext } = paginateCall();
+            const sent = 'state="MERGED" AND draft=false';
+            expect(url.searchParams.getAll('q')).toEqual([sent]);
+            expect(url.searchParams.getAll('state')).toEqual(['MERGED']);
+            expect(new URL(mapNext(next)).searchParams.getAll('q')).toEqual([sent]);
+        },
+    );
+
+    it.each(LIST_CALLS)(
+        '$name puts every state in q for ALL, on its first URL and on a next URL without q',
+        async ({ list, next }) => {
+            await list('draft=false', 'ALL');
+            const { url, mapNext } = paginateCall();
+            const sent =
+                '(state="OPEN" OR state="MERGED" OR state="DECLINED" OR state="SUPERSEDED")' +
+                ' AND draft=false';
+            expect(url.searchParams.getAll('q')).toEqual([sent]);
+            expect(url.searchParams.getAll('state')).toEqual([
+                'OPEN',
+                'MERGED',
+                'DECLINED',
+                'SUPERSEDED',
+            ]);
+            expect(new URL(mapNext(next)).searchParams.getAll('q')).toEqual([sent]);
+        },
+    );
+
     it.each(LIST_CALLS)('$name sends no q without a filter', async ({ list, next }) => {
-        await list();
+        await list(undefined, 'MERGED');
         const { url, mapNext } = paginateCall();
+        expect(url.searchParams.getAll('state')).toEqual(['MERGED']);
         expect(url.searchParams.has('q')).toBe(false);
         expect(new URL(mapNext(next)).searchParams.has('q')).toBe(false);
     });
@@ -774,7 +796,7 @@ describe('listMyPullRequests', () => {
         const workspaceUrls = paginatedUrls().filter(u => u.includes('/pullrequests/'));
         expect(workspaceUrls).toHaveLength(2);
         for (const url of workspaceUrls) {
-            expect(new URL(url).searchParams.getAll('q')).toEqual(['draft=false']);
+            expect(new URL(url).searchParams.getAll('q')).toEqual(['state="OPEN" AND draft=false']);
         }
     });
 
