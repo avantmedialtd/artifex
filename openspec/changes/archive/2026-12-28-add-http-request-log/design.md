@@ -28,14 +28,15 @@ af sends HTTP requests from seven places, all through the global `fetch`: `atlas
 `AF_REQUEST_LOG=/path/to/af-requests.log`. A relative path is resolved against the working directory. Empty or unset means off.
 
 - It works for every command without touching any of the hand-written argument parsers, several of which reject unknown options.
-- A tool that calls af (the requester's board) sets it once for all its calls, and `.env` works too, because the log is installed after `loadEnv()`.
+- A tool that calls af (the requester's board) sets it once for all its calls.
+- Only the process environment counts. The log is installed before `loadEnv()`, so a `.env` file cannot set it: af is often run inside checkouts, and a hostile `.env` could otherwise make af append lines, whose path field it can influence, to any file the user can write, such as a shell startup file. (Found in review after the first implementation, which read `.env` too.)
 - A file, opened for append, collects the lines of many af processes, which is what measuring a shared token needs. On Unix `/dev/stderr` gives the lines on stderr for a single call.
 
 Alternative: a global `--request-log <path>` flag. Rejected: the router would have to strip it before every command's own parser, and a caller would have to add it to every call.
 
 ### D2: Wrap the global `fetch` once at startup
 
-`utils/request-log.ts` exports `installRequestLog(env = process.env)`. When the variable is set, it replaces `globalThis.fetch` with a wrapper that calls the original, and writes the line when the response headers arrive or the call rejects. `main.ts` calls it between `loadEnv()` and `route()`. The wrapper returns the original promise's result or rethrows its error unchanged, and it never reads the body.
+`utils/request-log.ts` exports `installRequestLog(env = process.env)`. When the variable is set, it replaces `globalThis.fetch` with a wrapper that calls the original, and writes the line when the response headers arrive or the call rejects. `main.ts` calls it before `loadEnv()` (see D1). The wrapper returns the original promise's result or rethrows its error unchanged, and it never reads the body.
 
 This covers the seven call sites and any added later. Tests are not affected: they replace `fetch` themselves and never run `main.ts`.
 

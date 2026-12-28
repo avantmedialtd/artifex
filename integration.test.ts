@@ -615,14 +615,22 @@ describe('Request log', () => {
         expect(await fs.readdir(cwd)).toEqual([]);
     }, 30000);
 
-    it('honours AF_REQUEST_LOG from .env', async () => {
-        await fs.writeFile(path.join(cwd, '.env'), 'AF_REQUEST_LOG=requests.log\n');
-        const result = await runAf(REQUEST);
+    it('logs to the file the environment names', async () => {
+        const result = await runAf(REQUEST, { AF_REQUEST_LOG: log });
         expect(result.exitCode, result.stderr).toBe(0);
         const { host } = new URL(baseUrl);
         expect(await fs.readFile(log, 'utf8')).toMatch(
             new RegExp(`^\\S+Z GET 200 \\d+ms ${host} /rest/api/3/issue/PROJ-1/transitions\\n$`),
         );
+    }, 30000);
+
+    // A checkout must not be able to choose a file for af to append to.
+    it('ignores AF_REQUEST_LOG in .env', async () => {
+        const off = await runAf(REQUEST);
+        await fs.writeFile(path.join(cwd, '.env'), 'AF_REQUEST_LOG=requests.log\n');
+        const result = await runAf(REQUEST);
+        expect(result).toEqual(off);
+        expect(await fs.readdir(cwd)).toEqual(['.env']);
     }, 30000);
 
     it('changes neither stdout nor the exit code, even when it cannot be written', async () => {

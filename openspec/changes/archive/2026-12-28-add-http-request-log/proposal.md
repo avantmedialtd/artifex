@@ -26,6 +26,6 @@ None.
 
 ## Impact
 
-- New `utils/request-log.ts`, installed from `main.ts` after `.env` is loaded, with tests. No change to the request helpers of the individual products.
+- New `utils/request-log.ts`, installed from `main.ts` before `.env` is loaded, with tests. No change to the request helpers of the individual products.
 - `README.md` (configuration), `CLAUDE.md`, and the `af help` text.
 - `utils/**/*.ts` is already in the `package.json` `files` allowlist; no new dependency.

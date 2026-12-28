@@ -8,7 +8,7 @@ Lets a user measure how many HTTP requests af sends, per call and over time, by 
 
 ### Requirement: Request log is opt-in through AF_REQUEST_LOG
 
-When the environment variable `AF_REQUEST_LOG` holds a non-empty value, the CLI SHALL treat it as a file path and append one line to that file for every HTTP request it sends, creating the file when it does not exist. A relative path SHALL be resolved against the working directory. The variable SHALL also be honoured when it comes from the `.env` file in the working directory. When it is unset or empty, the CLI SHALL write no log.
+When the environment variable `AF_REQUEST_LOG` holds a non-empty value, the CLI SHALL treat it as a file path and append one line to that file for every HTTP request it sends, creating the file when it does not exist. A relative path SHALL be resolved against the working directory. The variable SHALL be read from the process environment only: a value in the `.env` file of the working directory SHALL be ignored, so that a checkout cannot choose a file for af to write. When it is unset or empty, the CLI SHALL write no log.
 
 #### Scenario: Requests are logged
 
@@ -22,12 +22,13 @@ When the environment variable `AF_REQUEST_LOG` holds a non-empty value, the CLI 
 - **WHEN** the user runs an af command that sends two HTTP requests
 - **THEN** the file holds seven lines, the first five unchanged
 
-#### Scenario: Variable from .env
+#### Scenario: Variable in .env is ignored
 
 - **GIVEN** the `.env` file in the working directory sets `AF_REQUEST_LOG`
 - **AND** the variable is not set in the environment
 - **WHEN** the user runs an af command that sends an HTTP request
-- **THEN** the request is logged to that path
+- **THEN** no log file is written
+- **AND** the command's output and exit code are the same as without that line
 
 #### Scenario: Off by default
 

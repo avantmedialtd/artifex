@@ -86,7 +86,7 @@ JENKINS_API_TOKEN=your-api-token
 
 ### Request log
 
-Set `AF_REQUEST_LOG` to a file path, and af appends one line to that file for every HTTP request it sends: each page of a listing, each retry and each download included. Use it to see what a command costs against an API's rate limit. A relative path is resolved against the working directory, the file is created when missing (its directory is not), and without the variable nothing is logged.
+Set `AF_REQUEST_LOG` to a file path, and af appends one line to that file for every HTTP request it sends: each page of a listing, each retry and each download included. Use it to see what a command costs against an API's rate limit. A relative path is resolved against the working directory, the file is created when missing (its directory is not), and without the variable nothing is logged. The variable must be in the environment itself: one in a `.env` file is ignored, so that a project you run af in cannot choose a file for af to write.
 
 ```
 2026-12-28T10:15:02.123Z GET 200 182ms api.bitbucket.org /2.0/repositories/myws/myrepo/pullrequests
