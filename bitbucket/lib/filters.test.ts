@@ -3,7 +3,9 @@ import {
     filterCommentsByResolution,
     filterTasksByResolution,
     pullRequestQuery,
+    pullRequestStates,
     resolutionFilterFromFlags,
+    withStateClause,
 } from './filters.ts';
 import type { BitbucketComment, BitbucketTask } from './types.ts';
 
@@ -149,6 +151,46 @@ describe('pullRequestQuery', () => {
         expect(pullRequestQuery({})).toBeUndefined();
         expect(pullRequestQuery({ author: undefined, draft: undefined })).toBeUndefined();
         expect(pullRequestQuery({ author: '' })).toBeUndefined();
+    });
+});
+
+describe('pullRequestStates', () => {
+    it('defaults to OPEN', () => {
+        expect(pullRequestStates()).toEqual(['OPEN']);
+    });
+
+    it('passes a single state through', () => {
+        expect(pullRequestStates('MERGED')).toEqual(['MERGED']);
+    });
+
+    it('expands ALL to every state', () => {
+        expect(pullRequestStates('ALL')).toEqual(['OPEN', 'MERGED', 'DECLINED', 'SUPERSEDED']);
+    });
+});
+
+describe('withStateClause', () => {
+    it('returns undefined without a q, whatever the state', () => {
+        expect(withStateClause(undefined)).toBeUndefined();
+        expect(withStateClause(undefined, 'MERGED')).toBeUndefined();
+        expect(withStateClause(undefined, 'ALL')).toBeUndefined();
+    });
+
+    it('puts a single state in front of q', () => {
+        expect(withStateClause('draft=true', 'MERGED')).toBe('state="MERGED" AND draft=true');
+        expect(withStateClause('author.nickname="alice" AND draft=true', 'DECLINED')).toBe(
+            'state="DECLINED" AND author.nickname="alice" AND draft=true',
+        );
+    });
+
+    it('means OPEN when the state is omitted', () => {
+        expect(withStateClause('draft=false')).toBe('state="OPEN" AND draft=false');
+    });
+
+    it('expands ALL to a parenthesized OR of every state', () => {
+        expect(withStateClause('draft=false', 'ALL')).toBe(
+            '(state="OPEN" OR state="MERGED" OR state="DECLINED" OR state="SUPERSEDED")' +
+                ' AND draft=false',
+        );
     });
 });
 
