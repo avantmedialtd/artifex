@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import http from 'http';
@@ -17,9 +17,10 @@ function runCommand(
     cmd: string,
     args: string[],
     cwd: string,
+    env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     return new Promise(resolve => {
-        const proc = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        const proc = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
         let stdout = '';
         let stderr = '';
 
@@ -555,5 +556,84 @@ describe('Jira comment from stdin', () => {
             expect(result.stderr).toContain('no text on stdin');
             expect(jira.requests).toEqual([]);
         });
+    }, 30000);
+});
+
+// main.ts installs the request log after it has loaded .env. The commands run
+// in a fresh temp cwd against a fake Jira on 127.0.0.1, as above.
+describe('Request log', () => {
+    let server: http.Server;
+    let baseUrl: string;
+    let cwd: string;
+    let log: string;
+
+    beforeAll(async () => {
+        server = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ transitions: [] }));
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterAll(async () => {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    });
+
+    beforeEach(async () => {
+        cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'af-request-log-'));
+        log = path.join(cwd, 'requests.log');
+    });
+
+    afterEach(async () => {
+        await fs.rm(cwd, { recursive: true, force: true });
+    });
+
+    // `--no-env-file` leaves reading .env to af's own loader.
+    function runAf(args: string[], env: Record<string, string> = {}) {
+        return runCommand(
+            'bun',
+            ['--no-env-file', path.join(process.cwd(), 'main.ts'), ...args],
+            cwd,
+            {
+                PATH: process.env.PATH ?? '',
+                HOME: process.env.HOME ?? '',
+                ATLASSIAN_BASE_URL: baseUrl,
+                ATLASSIAN_EMAIL: 'log-test@example.invalid',
+                ATLASSIAN_API_TOKEN: 'not-a-real-token',
+                ...env,
+            },
+        );
+    }
+
+    const REQUEST = ['jira', 'transitions', 'PROJ-1', '--json'];
+
+    it('leaves no file when the command makes no request', async () => {
+        const result = await runAf(['--version'], { AF_REQUEST_LOG: log });
+        expect(result.exitCode, result.stderr).toBe(0);
+        expect(await fs.readdir(cwd)).toEqual([]);
+    }, 30000);
+
+    it('honours AF_REQUEST_LOG from .env', async () => {
+        await fs.writeFile(path.join(cwd, '.env'), 'AF_REQUEST_LOG=requests.log\n');
+        const result = await runAf(REQUEST);
+        expect(result.exitCode, result.stderr).toBe(0);
+        const { host } = new URL(baseUrl);
+        expect(await fs.readFile(log, 'utf8')).toMatch(
+            new RegExp(`^\\S+Z GET 200 \\d+ms ${host} /rest/api/3/issue/PROJ-1/transitions\\n$`),
+        );
+    }, 30000);
+
+    it('changes neither stdout nor the exit code, even when it cannot be written', async () => {
+        const off = await runAf(REQUEST);
+        const on = await runAf(REQUEST, { AF_REQUEST_LOG: log });
+        const missing = path.join(cwd, 'missing', 'requests.log');
+        const failing = await runAf(REQUEST, { AF_REQUEST_LOG: missing });
+
+        expect(off.exitCode, off.stderr).toBe(0);
+        expect(off.stdout).not.toBe('');
+        expect(on).toEqual(off);
+        expect(failing).toEqual({ ...off, stderr: expect.stringContaining(missing) });
     }, 30000);
 });

@@ -84,6 +84,31 @@ JENKINS_USER=your-username
 JENKINS_API_TOKEN=your-api-token
 ```
 
+### Request log
+
+Set `AF_REQUEST_LOG` to a file path, and af appends one line to that file for every HTTP request it sends: each page of a listing, each retry and each download included. Use it to see what a command costs against an API's rate limit. A relative path is resolved against the working directory, the file is created when missing (its directory is not), and without the variable nothing is logged.
+
+```
+2026-12-28T10:15:02.123Z GET 200 182ms api.bitbucket.org /2.0/repositories/myws/myrepo/pullrequests
+```
+
+The fields are the time the request was sent (UTC), the method, the status (`ERR` when there was no response), the time until the response headers arrived, the host and the path. The query string, headers and bodies are never logged, so no token or signed URL ends up in the file.
+
+A redirect that is followed automatically is two lines: the requested URL with status `3xx` and duration `-`, then the URL that answered. A chain of several redirects is still two lines, except in downloads, where every hop has its own line.
+
+```bash
+# How many requests does one call make?
+log=$(mktemp)
+AF_REQUEST_LOG=$log af bb pr list --checks
+wc -l < "$log"
+
+# Requests to one host in the last hour, over every call that shares a log
+since=$(date -u -v-1H +%FT%T)   # Linux: date -u -d '1 hour ago' +%FT%T
+awk -v since="$since" '$1 >= since && $5 == "api.bitbucket.org"' ~/af-requests.log | wc -l
+```
+
+A line is written when the response arrives, so parallel requests can be out of time order. When the log cannot be written, af prints one warning on stderr and the command carries on.
+
 ### `af.json` (per-project settings)
 
 Optional project-level config lives in an `af.json` at the repo root:

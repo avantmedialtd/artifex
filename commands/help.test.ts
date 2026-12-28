@@ -80,6 +80,13 @@ describe('product help', () => {
     });
 });
 
+describe('general help', () => {
+    it('names AF_REQUEST_LOG on one line', async () => {
+        const lines = (await printed(() => handleHelp())).split('\n');
+        expect(lines.filter(line => line.includes('AF_REQUEST_LOG'))).toHaveLength(1);
+    });
+});
+
 describe('unknown help topics', () => {
     it.each(['__proto__', 'constructor', 'valueOf', 'hasOwnProperty', 'nope'])(
         'af help %s reports an unknown command',

@@ -45,7 +45,8 @@ utils/               - Utility modules
 ├── text-input.ts    - Prose input from an inline flag, a -file twin, or stdin (readProse)
 ├── cli-args.ts      - --name=value splitting and strict option checks (checkStrictArgs)
 ├── concurrency.ts   - mapWithConcurrency: at most N calls in flight, results in input order
-└── format-bytes.ts  - formatBytes: B / KB / MB with one decimal
+├── format-bytes.ts  - formatBytes: B / KB / MB with one decimal
+└── request-log.ts   - installRequestLog: logs every HTTP request to the AF_REQUEST_LOG file
 ```
 
 ### Key Files
@@ -338,6 +339,20 @@ Add to your `.claude/settings.json`:
     }
 }
 ```
+
+### Request Log
+
+When `AF_REQUEST_LOG` holds a file path, af appends one line to that file per HTTP request, for every product. `installRequestLog()` in `utils/request-log.ts` replaces the global `fetch` once; `main.ts` calls it between `loadEnv()` (so `.env` works) and `route()`. Send HTTP requests through the global `fetch`, and a new client is covered without any logging of its own.
+
+```
+2026-12-28T10:15:02.123Z GET 200 182ms api.bitbucket.org /2.0/repositories/ws/repo/pullrequests
+```
+
+- **Fields**, separated by one space: time sent (UTC), method, status (`ERR` without a response), time until the response headers arrived, host (with its port), path.
+- **Never logged:** the query string, fragment and user information of the URL, headers and bodies. Pre-signed media URLs carry their signature in the query.
+- **Redirects.** One that `fetch` follows is two lines: the requested URL with `3xx` and `-`, then the URL that answered. `fetch` does not expose the hops between, so a longer chain is also two lines. `download.ts` follows redirects itself, so each of its hops has a line.
+- **Writing.** Each line is one synchronous append, so several af processes can share a log. Lines are in completion order. A relative path is resolved against the working directory, and the directory is not created. When a write fails, af prints one warning on stderr and stops logging; stdout and the exit code never change.
+- **No `requests` member in `--json`.** Many commands print a raw API array, so a count would change their shape, and a count per call cannot tell what a shared token spent in the last hour. The count of a call is the number of lines it adds.
 
 ### Atlassian Configuration
 

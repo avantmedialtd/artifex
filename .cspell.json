@@ -131,6 +131,7 @@
         "Bvalues",
         "resends",
         "recognise",
-        "altssh"
+        "altssh",
+        "mktemp"
     ]
 }
