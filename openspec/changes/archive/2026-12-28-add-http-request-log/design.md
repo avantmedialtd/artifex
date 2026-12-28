@@ -29,7 +29,7 @@ af sends HTTP requests from seven places, all through the global `fetch`: `atlas
 
 - It works for every command without touching any of the hand-written argument parsers, several of which reject unknown options.
 - A tool that calls af (the requester's board) sets it once for all its calls.
-- Only the process environment counts. The log is installed before `loadEnv()`, so a `.env` file cannot set it: af is often run inside checkouts, and a hostile `.env` could otherwise make af append lines, whose path field it can influence, to any file the user can write, such as a shell startup file. (Found in review after the first implementation, which read `.env` too.)
+- Only the process environment counts. The log is installed before `loadEnv()`, and the `af` launcher always sets the variable for the Bun process it starts (to the real value or to the empty string), because Bun reads `.env` files by itself and never replaces a variable that is set. So a `.env` file cannot set it: af is often run inside checkouts, and a hostile `.env` could otherwise make af append lines, whose path field it can influence, to any file the user can write, such as a shell startup file. (Found in review after the first implementation, which read `.env` too.)
 - A file, opened for append, collects the lines of many af processes, which is what measuring a shared token needs. On Unix `/dev/stderr` gives the lines on stderr for a single call.
 
 Alternative: a global `--request-log <path>` flag. Rejected: the router would have to strip it before every command's own parser, and a caller would have to add it to every call.

@@ -21,8 +21,14 @@ try {
 const bunBin = join(bunDir, 'bin', 'bun.exe');
 const mainTs = join(__dirname, 'main.ts');
 
+// Bun reads `.env` files from the working directory into the environment before
+// main.ts runs. AF_REQUEST_LOG names a file af appends to, so a `.env` in a
+// checkout the user does not trust must not be able to set it. Bun never
+// replaces a variable that is already set, so it is always set here, to the
+// real environment's value or to the empty string, which means off.
 const child = spawn(bunBin, [mainTs, ...process.argv.slice(2)], {
     stdio: 'inherit',
+    env: { ...process.env, AF_REQUEST_LOG: process.env.AF_REQUEST_LOG ?? '' },
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

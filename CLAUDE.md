@@ -342,7 +342,7 @@ Add to your `.claude/settings.json`:
 
 ### Request Log
 
-When `AF_REQUEST_LOG` holds a file path, af appends one line to that file per HTTP request, for every product. `installRequestLog()` in `utils/request-log.ts` replaces the global `fetch` once; `main.ts` calls it before `loadEnv()`, so only the real environment can set the variable: a `.env` in an untrusted checkout must not choose a file for af to append to. Send HTTP requests through the global `fetch`, and a new client is covered without any logging of its own.
+When `AF_REQUEST_LOG` holds a file path, af appends one line to that file per HTTP request, for every product. `installRequestLog()` in `utils/request-log.ts` replaces the global `fetch` once; Only the real environment can set the variable, because a `.env` in an untrusted checkout must not choose a file for af to append to: `main.ts` calls it before `loadEnv()`, and the `af` launcher always passes `AF_REQUEST_LOG` to the Bun process (the real value or an empty string), since Bun reads `.env` files by itself but never replaces a variable that is set. `bun main.ts` run directly has only the first half. Send HTTP requests through the global `fetch`, and a new client is covered without any logging of its own.
 
 ```
 2026-12-28T10:15:02.123Z GET 200 182ms api.bitbucket.org /2.0/repositories/ws/repo/pullrequests

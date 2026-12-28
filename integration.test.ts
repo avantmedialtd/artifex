@@ -633,6 +633,31 @@ describe('Request log', () => {
         expect(await fs.readdir(cwd)).toEqual(['.env']);
     }, 30000);
 
+    // The real launcher: Bun reads `.env` and `.env.local` by itself before
+    // main.ts runs, which `runAf` switches off.
+    it('ignores AF_REQUEST_LOG in .env when started through the af launcher', async () => {
+        const launch = (env: Record<string, string> = {}) =>
+            runCommand('node', [path.join(process.cwd(), 'af'), ...REQUEST], cwd, {
+                PATH: process.env.PATH ?? '',
+                HOME: process.env.HOME ?? '',
+                ATLASSIAN_BASE_URL: baseUrl,
+                ATLASSIAN_EMAIL: 'log-test@example.invalid',
+                ATLASSIAN_API_TOKEN: 'not-a-real-token',
+                ...env,
+            });
+        await fs.writeFile(path.join(cwd, '.env'), 'AF_REQUEST_LOG=requests.log\n');
+        await fs.writeFile(path.join(cwd, '.env.local'), 'AF_REQUEST_LOG=local.log\n');
+
+        const planted = await launch();
+        expect(planted.exitCode, planted.stderr).toBe(0);
+        expect((await fs.readdir(cwd)).sort()).toEqual(['.env', '.env.local']);
+
+        // The real environment still turns it on.
+        const real = await launch({ AF_REQUEST_LOG: log });
+        expect(real.exitCode, real.stderr).toBe(0);
+        expect((await fs.readFile(log, 'utf8')).split('\n')).toHaveLength(2);
+    }, 30000);
+
     it('changes neither stdout nor the exit code, even when it cannot be written', async () => {
         const off = await runAf(REQUEST);
         const on = await runAf(REQUEST, { AF_REQUEST_LOG: log });
